@@ -33,7 +33,7 @@ export interface Session {
   command: string;
   status: SessionStatus;
   exitCode?: number;
-  signal?: number;
+  signal?: string;
   pid?: number;
   startedAt: string;
   endedAt?: string;

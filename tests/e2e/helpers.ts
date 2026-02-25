@@ -14,6 +14,13 @@ export interface DaemonHandle {
   stop: () => Promise<void>;
 }
 
+export interface AdapterHandle {
+  process: ChildProcess;
+  stdout: string;
+  stderr: string;
+  stop: () => Promise<void>;
+}
+
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 function getNodeExecutable(): string {
@@ -70,6 +77,43 @@ export async function startDaemon(): Promise<DaemonHandle> {
     stop: async () => {
       await stopChild(child);
       await rm(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+export async function startMcpWebSocketAdapter(envOverrides: Record<string, string>): Promise<AdapterHandle> {
+  const child = spawn(getNodeExecutable(), ["dist/mcp/websocket.js"], {
+    cwd: ROOT_DIR,
+    env: {
+      ...process.env,
+      ...envOverrides,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  let stdout = "";
+  let stderr = "";
+
+  child.stdout?.on("data", (chunk) => {
+    stdout += chunk.toString("utf8");
+  });
+
+  child.stderr?.on("data", (chunk) => {
+    stderr += chunk.toString("utf8");
+  });
+
+  await waitForTcp("127.0.0.1", 8765, 10_000);
+
+  return {
+    process: child,
+    get stdout() {
+      return stdout;
+    },
+    get stderr() {
+      return stderr;
+    },
+    stop: async () => {
+      await stopChild(child);
     },
   };
 }
@@ -133,6 +177,21 @@ async function waitForSocket(socketPath: string, timeoutMs: number): Promise<voi
   await waitForCondition(async () => {
     return await new Promise<boolean>((resolve) => {
       const socket = net.createConnection(socketPath);
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("error", () => {
+        resolve(false);
+      });
+    });
+  }, timeoutMs);
+}
+
+async function waitForTcp(host: string, port: number, timeoutMs: number): Promise<void> {
+  await waitForCondition(async () => {
+    return await new Promise<boolean>((resolve) => {
+      const socket = net.createConnection({ host, port });
       socket.once("connect", () => {
         socket.destroy();
         resolve(true);

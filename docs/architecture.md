@@ -1,28 +1,61 @@
 # Architecture
 
-DeepLatch is split into three runtime surfaces:
+DeepLatch has three runtime surfaces:
 
-- Daemon (`src/daemon`): source of truth for session state and PTY lifecycle
-- API client (`src/api`): JSON-RPC client for daemon IPC
-- Adapters (`src/cli`, `src/mcp`): human and agent interfaces
+- `src/daemon`: PTY session source of truth
+- `src/api`: newline-delimited JSON-RPC IPC client
+- `src/cli` and `src/mcp`: user/agent adapters over the same daemon API
 
-## Session model
+MCP transports:
 
-A session contains:
+- stdio (MCP SDK)
+- WebSocket adapter (`ws://127.0.0.1:8765/mcp`)
 
-- identity: `id`, `command`, tags, metadata
-- runtime: status, pid, start/end timestamps
-- outcome: exit code/signal/failure reason
+## Runtime contract
 
-Statuses:
+- Build/test/install with Bun.
+- Execute daemon/CLI/MCP with Node from `dist/*`.
+- IPC transport auto-detects:
+  - Unix socket on Linux/macOS
+  - named pipe on Windows
+
+## Session lifecycle
+
+Each session tracks:
+
+- `id`, `command`, tags, metadata
+- `status`, `pid`, `startedAt`, `endedAt`
+- `exitCode`, `signal`, `failureReason`
+- `noOutputTimeoutMs`
+
+Status values:
 
 - `running`
 - `exited`
 - `lost`
 
+## Durability model
+
+Per session storage:
+
+- `events.jsonl`: append-only event stream
+- `session.json`: latest durable session metadata
+
+Paths:
+
+- `~/.deeplatch/sessions/<id>/events.jsonl`
+- `~/.deeplatch/sessions/<id>/session.json`
+
+On daemon bootstrap:
+
+1. Scan all persisted `session.json` entries.
+2. Load session index into memory.
+3. Any session persisted as `running` is converted to `lost`.
+4. Set `failureReason=daemon_restart_lost`, set `endedAt`, append a `status` event.
+
 ## Event model
 
-Each session emits ordered events:
+Event types:
 
 - `stdout`
 - `stderr`
@@ -30,31 +63,30 @@ Each session emits ordered events:
 - `exit`
 - `error`
 
-Events are persisted as JSONL and also retained in an in-memory ring buffer.
+Properties:
+
+- `type`, `sessionId`, `timestamp`, `data`, `sequence`, optional `reason`
+
+The daemon also keeps an in-memory ring buffer (default: 10,000 lines/session).
 
 ## Guardrails
 
-- Optional inactivity timeout (`noOutputTimeoutMs`)
-  - If no stdout/stderr for the configured period, daemon emits status event, stops process, sets `failureReason=no_output_timeout`
-- `send_input` limits:
-  - max 64KB payload/call
-  - max 100 calls/second/session
+- `no_output_timeout`:
+  - opt-in per session (`noOutputTimeoutMs`)
+  - emits `status` reason `no_output_timeout`
+  - terminates process
+  - final `failureReason=no_output_timeout`
+- `send_input` abuse limits:
+  - 64KB max per call
+  - 100 calls/sec/session
   - violations return `ERR_POLICY_DENIED`
 
 ## Wait primitive
 
-`session.waitFor` / MCP `wait_for` uses regex matching with timeout.
+`session.waitFor` (and MCP `wait_for`) uses regex matching with timeout.
+
 Matching order:
 
-1. current ring buffer
-2. persisted event log
-3. live event stream until timeout
-
-## IPC
-
-Daemon IPC uses newline-delimited JSON-RPC 2.0 over:
-
-- Unix socket (Linux/macOS)
-- named pipe (Windows)
-
-Primary methods include session CRUD, output access, input, wait, stop, snapshot, and capabilities.
+1. in-memory buffer
+2. persisted event log output lines
+3. live stream until timeout

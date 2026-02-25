@@ -4,6 +4,7 @@ import { logger } from "../shared/logger.js";
 
 async function main(): Promise<void> {
   const manager = new SessionManager();
+  manager.bootstrapFromDisk();
   const server = new IpcServer({ manager });
 
   await server.start();

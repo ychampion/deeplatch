@@ -12,9 +12,11 @@ import {
 } from "../shared/constants.js";
 import { DeepLatchError } from "../shared/errors.js";
 import { getDataDir } from "../shared/ipc-transport.js";
+import { logger } from "../shared/logger.js";
 import { normalizeNoOutputTimeoutMs } from "../shared/security.js";
 import type {
   Capabilities,
+  FailureReason,
   GetOutputParams,
   OutputLine,
   Session,
@@ -26,7 +28,9 @@ import type {
   WaitForParams,
   WaitForResult,
 } from "../shared/types.js";
+import { AuditLog } from "./audit-log.js";
 import { EventLog } from "./event-log.js";
+import { deleteSessionMetadata, readAllSessionMetadata, writeSessionMetadata } from "./session-store.js";
 import { type PtyLike, type SessionRuntimeOptions, SessionRuntime } from "./session.js";
 
 export interface SessionManagerOptions {
@@ -45,6 +49,7 @@ export class SessionManager extends EventEmitter {
   private readonly outputBufferSize: number;
   private readonly ptyFactory?: SessionRuntimeOptions["ptyFactory"];
   private readonly now?: () => number;
+  private readonly auditLog: AuditLog;
 
   public constructor(options: SessionManagerOptions = {}) {
     super();
@@ -53,6 +58,7 @@ export class SessionManager extends EventEmitter {
     this.outputBufferSize = options.outputBufferSize ?? BUFFER_SIZE;
     this.ptyFactory = options.ptyFactory;
     this.now = options.now;
+    this.auditLog = new AuditLog(this.dataDir);
   }
 
   public async startSession(params: StartSessionParams): Promise<Session> {
@@ -89,15 +95,18 @@ export class SessionManager extends EventEmitter {
       correlationId: params.correlationId,
       ptyFactory: this.ptyFactory,
       now: this.now,
+      onSnapshotChange: (snapshot) => {
+        this.persistSessionMetadata(snapshot);
+      },
     });
 
-    this.sessions.set(params.id, session);
-    this.disposers.set(
-      params.id,
-      session.onEvent((event) => {
-        this.emit("event", event);
-      }),
-    );
+    this.attachSession(params.id, session);
+    this.persistSessionMetadata(session.getSnapshot());
+    this.writeAudit({
+      action: "start",
+      sessionId: params.id,
+      command: params.command,
+    });
 
     return session.getSnapshot();
   }
@@ -133,6 +142,9 @@ export class SessionManager extends EventEmitter {
 
   public async deleteSession(id: string): Promise<{ deleted: boolean }> {
     const session = this.requireSession(id);
+    const snapshot = session.getSnapshot();
+
+    session.disableSnapshotPersistence();
     if (session.getSnapshot().status === "running") {
       session.stop();
     }
@@ -141,6 +153,13 @@ export class SessionManager extends EventEmitter {
     dispose?.();
     this.disposers.delete(id);
     this.sessions.delete(id);
+    this.deletePersistedSessionMetadata(id);
+    this.writeAudit({
+      action: "delete",
+      sessionId: id,
+      command: snapshot.command,
+      failureReason: snapshot.failureReason,
+    });
 
     return { deleted: true };
   }
@@ -158,7 +177,16 @@ export class SessionManager extends EventEmitter {
 
   public stopSession(id: string, signal?: string): { stopped: true } {
     const session = this.requireSession(id);
+    const snapshot = session.getSnapshot();
     session.stop(signal, "killed_by_user");
+    const requestedSignal = signal ?? "SIGTERM";
+    this.writeAudit({
+      action: requestedSignal.toUpperCase() === "SIGKILL" ? "kill" : "stop",
+      sessionId: id,
+      command: snapshot.command,
+      signal: requestedSignal,
+      failureReason: "killed_by_user",
+    });
     return { stopped: true };
   }
 
@@ -227,6 +255,109 @@ export class SessionManager extends EventEmitter {
     }
 
     return session;
+  }
+
+  private attachSession(id: string, session: SessionRuntime): void {
+    this.sessions.set(id, session);
+    this.disposers.set(
+      id,
+      session.onEvent((event) => {
+        this.emit("event", event);
+      }),
+    );
+  }
+
+  public bootstrapFromDisk(): void {
+    const persistedSessions = readAllSessionMetadata(this.dataDir);
+
+    for (const persisted of persistedSessions) {
+      if (this.sessions.has(persisted.id)) {
+        continue;
+      }
+
+      const eventLog = new EventLog(persisted.id, this.dataDir);
+      const outputLines = eventLog.readOutputLinesSync();
+      const events = eventLog.readAllSync();
+      const initialSequence = events.length > 0 ? events[events.length - 1]?.sequence ?? 0 : 0;
+
+      const session = new SessionRuntime({
+        id: persisted.id,
+        command: persisted.command,
+        noOutputTimeoutMs: persisted.noOutputTimeoutMs,
+        outputBufferSize: this.outputBufferSize,
+        eventLog,
+        ptyFactory: this.ptyFactory,
+        now: this.now,
+        autoStart: false,
+        initialSession: persisted,
+        initialOutputLines: outputLines,
+        initialSequence,
+        onSnapshotChange: (snapshot) => {
+          this.persistSessionMetadata(snapshot);
+        },
+      });
+
+      this.attachSession(persisted.id, session);
+    }
+
+    for (const session of this.sessions.values()) {
+      if (session.getSnapshot().status === "running") {
+        session.markLost();
+      }
+    }
+
+    if (persistedSessions.length > 0) {
+      logger.info({ recoveredSessions: this.sessions.size }, "Recovered persisted sessions from disk");
+    }
+  }
+
+  private persistSessionMetadata(snapshot: Session): void {
+    try {
+      writeSessionMetadata(this.dataDir, snapshot);
+    } catch (error) {
+      logger.warn(
+        {
+          sessionId: snapshot.id,
+          error: error instanceof Error ? error.message : "unknown",
+        },
+        "Failed to persist session metadata",
+      );
+    }
+  }
+
+  private deletePersistedSessionMetadata(sessionId: string): void {
+    try {
+      deleteSessionMetadata(this.dataDir, sessionId);
+    } catch (error) {
+      logger.warn(
+        {
+          sessionId,
+          error: error instanceof Error ? error.message : "unknown",
+        },
+        "Failed to delete session metadata",
+      );
+    }
+  }
+
+  private writeAudit(entry: {
+    action: "start" | "stop" | "kill" | "delete";
+    sessionId: string;
+    command?: string;
+    signal?: string;
+    failureReason?: FailureReason;
+  }): void {
+    try {
+      this.auditLog.append(entry);
+    } catch (error) {
+      logger.warn(
+        {
+          sessionId: entry.sessionId,
+          action: entry.action,
+          error: error instanceof Error ? error.message : "unknown",
+        },
+        "Failed to append audit log entry",
+      );
+    }
   }
 }
 

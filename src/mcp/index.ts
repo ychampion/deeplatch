@@ -1,52 +1,34 @@
-import readline from "node:readline";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { DeepLatchClient } from "../api/client.js";
-import { DeepLatchMcpServer } from "./server.js";
+import { createMcpServer } from "./server.js";
 
 async function main(): Promise<void> {
   const client = new DeepLatchClient();
   await client.connect();
 
-  const server = new DeepLatchMcpServer(client);
+  const { server, runtime } = createMcpServer(client);
+  const transport = new StdioServerTransport();
 
-  const rl = readline.createInterface({
-    input: process.stdin,
-    terminal: false,
+  const shutdown = async (): Promise<void> => {
+    await runtime.close().catch(() => {
+      // Best effort subscription teardown.
+    });
+
+    await server.close().catch(() => {
+      // Best effort shutdown.
+    });
+    client.disconnect();
+  };
+
+  process.on("SIGINT", () => {
+    void shutdown().finally(() => process.exit(0));
   });
 
-  rl.on("line", (line) => {
-    void (async () => {
-      try {
-        const message = JSON.parse(line) as {
-          id?: number | string;
-          method: "tools/list" | "tools/call";
-          params?: { name?: string; args?: unknown };
-        };
-
-        if (message.method === "tools/list") {
-          process.stdout.write(
-            `${JSON.stringify({ id: message.id ?? null, result: { tools: server.listTools() } })}\n`,
-          );
-          return;
-        }
-
-        if (message.method === "tools/call") {
-          const name = message.params?.name;
-          if (!name) {
-            throw new Error("Missing tool name");
-          }
-
-          const result = await server.callTool(name, message.params?.args ?? {});
-          process.stdout.write(`${JSON.stringify({ id: message.id ?? null, result })}\n`);
-          return;
-        }
-
-        throw new Error(`Unsupported method: ${message.method}`);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown error";
-        process.stdout.write(`${JSON.stringify({ error: message })}\n`);
-      }
-    })();
+  process.on("SIGTERM", () => {
+    void shutdown().finally(() => process.exit(0));
   });
+
+  await server.connect(transport);
 }
 
 void main().catch((error) => {

@@ -1,7 +1,7 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/daemon/index.ts", "src/mcp/index.ts", "src/cli/index.ts"],
+  entry: ["src/daemon/index.ts", "src/mcp/index.ts", "src/mcp/websocket.ts", "src/cli/index.ts"],
   format: ["esm"],
   target: "node22",
   splitting: false,

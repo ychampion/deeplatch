@@ -85,29 +85,28 @@ function optionalStringRecord(args: Record<string, unknown>, key: string): Recor
 }
 
 function toTextResult(data: unknown): CallToolResult {
+  const text =
+    typeof data === "string"
+      ? data
+      : (() => {
+          try {
+            const serialized = JSON.stringify(data, null, 2);
+            return serialized ?? String(data);
+          } catch {
+            return String(data);
+          }
+        })();
+
   return {
     content: [
       {
-        name: "start_session",
-        description: "Start a new process session",
-        inputSchema: {
-          type: "object",
-          properties: {
-            id: { type: "string" },
-            command: { type: "string" },
-            cwd: { type: "string" },
-            env: { type: "object" },
-            shell: { type: "string" },
-            no_output_timeout_ms: { type: "number" },
-            tags: { type: "object" },
-            metadata: { type: "object" },
-            correlation_id: { type: "string" },
-          },
-          required: ["id", "command"],
-        },
+        type: "text",
+        text,
       },
     ],
-    structuredContent: data as Record<string, unknown>,
+    ...(data && typeof data === "object" && !Array.isArray(data)
+      ? { structuredContent: data as Record<string, unknown> }
+      : {}),
   };
 }
 

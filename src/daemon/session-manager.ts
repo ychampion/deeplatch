@@ -86,6 +86,7 @@ export class SessionManager extends EventEmitter {
       noOutputTimeoutMs,
       outputBufferSize: this.outputBufferSize,
       eventLog: new EventLog(params.id, this.dataDir),
+      correlationId: params.correlationId,
       ptyFactory: this.ptyFactory,
       now: this.now,
     });

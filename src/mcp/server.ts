@@ -76,9 +76,13 @@ export class DeepLatchMcpServer {
           properties: {
             id: { type: "string" },
             command: { type: "string" },
+            cwd: { type: "string" },
+            env: { type: "object" },
+            shell: { type: "string" },
             no_output_timeout_ms: { type: "number" },
             tags: { type: "object" },
             metadata: { type: "object" },
+            correlation_id: { type: "string" },
           },
           required: ["id", "command"],
         },
@@ -226,10 +230,14 @@ export class DeepLatchMcpServer {
       case "start_session": {
         const id = requiredString(args, "id");
         const command = requiredString(args, "command");
+        const cwd = optionalString(args, "cwd");
+        const env = optionalRecord(args, "env") as Record<string, string> | undefined;
+        const shell = optionalString(args, "shell");
         const noOutputTimeoutMs = optionalNumber(args, "no_output_timeout_ms");
         const tags = optionalRecord(args, "tags") as Record<string, string> | undefined;
         const metadata = optionalRecord(args, "metadata");
-        return await this.client.startSession({ id, command, noOutputTimeoutMs, tags, metadata });
+        const correlationId = optionalString(args, "correlation_id");
+        return await this.client.startSession({ id, command, cwd, env, shell, noOutputTimeoutMs, tags, metadata, correlationId });
       }
       case "get_session":
         return await this.client.getSession(requiredString(args, "id"));

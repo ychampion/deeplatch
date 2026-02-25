@@ -42,6 +42,7 @@ export interface SessionRuntimeOptions {
   noOutputTimeoutMs: number;
   outputBufferSize?: number;
   eventLog: EventLog;
+  correlationId?: string;
   ptyFactory?: (options: {
     command: string;
     cwd?: string;
@@ -121,6 +122,7 @@ export class SessionRuntime extends EventEmitter {
       backendType: "local-pty",
       failureReason: "none",
       noOutputTimeoutMs: options.noOutputTimeoutMs,
+      correlationId: options.correlationId,
     };
 
     this.start(options);
@@ -370,6 +372,7 @@ export class SessionRuntime extends EventEmitter {
       data,
       sequence: this.sequence,
       reason,
+      correlationId: this.state.correlationId,
     };
 
     void this.eventLog.append(event).catch(() => {

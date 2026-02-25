@@ -1,0 +1,12 @@
+import { defineConfig } from "tsup";
+
+export default defineConfig({
+  entry: ["src/daemon/index.ts", "src/mcp/index.ts", "src/cli/index.ts"],
+  format: ["esm"],
+  target: "node22",
+  splitting: false,
+  sourcemap: true,
+  clean: true,
+  dts: true,
+  external: ["node-pty"],
+});

@@ -42,6 +42,7 @@ export interface Session {
   backendType: "local-pty";
   failureReason: FailureReason;
   noOutputTimeoutMs: number;
+  correlationId?: string;
 }
 
 export interface StartSessionParams {
@@ -53,6 +54,7 @@ export interface StartSessionParams {
   tags?: Record<string, string>;
   metadata?: Record<string, unknown>;
   noOutputTimeoutMs?: number;
+  correlationId?: string;
 }
 
 export interface GetOutputParams {

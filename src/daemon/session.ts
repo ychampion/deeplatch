@@ -74,6 +74,7 @@ export interface SessionRuntimeOptions {
   noOutputTimeoutMs: number;
   outputBufferSize?: number;
   eventLog: EventLog;
+  correlationId?: string;
   ptyFactory?: (options: {
     command: string;
     cwd?: string;
@@ -158,28 +159,18 @@ export class SessionRuntime extends EventEmitter {
     this.now = options.now ?? Date.now;
     this.onSnapshotChange = options.onSnapshotChange;
 
-    this.state = options.initialSession
-      ? {
-          ...options.initialSession,
-          tags: { ...options.initialSession.tags },
-          metadata: { ...options.initialSession.metadata },
-        }
-      : {
-          id: options.id,
-          command: options.command,
-          status: "running",
-          startedAt: new Date(this.now()).toISOString(),
-          tags: { ...(options.tags ?? {}) },
-          metadata: { ...(options.metadata ?? {}) },
-          backendType: "local-pty",
-          failureReason: "none",
-          noOutputTimeoutMs: options.noOutputTimeoutMs,
-        };
-
-    const hydratedLines = options.initialOutputLines ?? [];
-    for (const line of hydratedLines) {
-      this.outputBuffer.push(line);
-    }
+    this.state = {
+      id: options.id,
+      command: options.command,
+      status: "running",
+      startedAt: new Date(this.now()).toISOString(),
+      tags: { ...(options.tags ?? {}) },
+      metadata: { ...(options.metadata ?? {}) },
+      backendType: "local-pty",
+      failureReason: "none",
+      noOutputTimeoutMs: options.noOutputTimeoutMs,
+      correlationId: options.correlationId,
+    };
 
     const maxHydratedSequence = hydratedLines.length > 0 ? hydratedLines[hydratedLines.length - 1]?.sequence ?? 0 : 0;
     this.sequence = Math.max(options.initialSequence ?? 0, maxHydratedSequence);
@@ -445,6 +436,7 @@ export class SessionRuntime extends EventEmitter {
       data,
       sequence: this.sequence,
       reason,
+      correlationId: this.state.correlationId,
     };
 
     void this.eventLog.append(event).catch(() => {

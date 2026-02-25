@@ -88,8 +88,23 @@ function toTextResult(data: unknown): CallToolResult {
   return {
     content: [
       {
-        type: "text",
-        text: JSON.stringify(data, null, 2),
+        name: "start_session",
+        description: "Start a new process session",
+        inputSchema: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            command: { type: "string" },
+            cwd: { type: "string" },
+            env: { type: "object" },
+            shell: { type: "string" },
+            no_output_timeout_ms: { type: "number" },
+            tags: { type: "object" },
+            metadata: { type: "object" },
+            correlation_id: { type: "string" },
+          },
+          required: ["id", "command"],
+        },
       },
     ],
     structuredContent: data as Record<string, unknown>,

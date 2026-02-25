@@ -1,24 +1,33 @@
 # Security
 
-DeepLatch can execute arbitrary shell commands via PTY sessions.
+DeepLatch executes shell commands inside PTY sessions. Treat it as privileged automation infrastructure.
 
-## Current controls
+## Enforced runtime constraints (v1.0)
 
-- Session concurrency limit
-- `send_input` size/rate limits
-- optional inactivity timeout kill switch
-- structured daemon errors for policy denials
+- Max concurrent sessions: default `50`
+- Output buffer size: default `10,000` lines/session
+- `send_input` max payload: `64KB` per call
+- `send_input` max rate: `100` calls/sec/session
+- Optional inactivity timeout (`noOutputTimeoutMs`) with minimum `1000ms` when enabled
+- WebSocket MCP outbound stream cap: `1000` events/client (drops additional events and warns)
 
-## Recommended deployment posture
+Violations return structured daemon errors such as `ERR_POLICY_DENIED`.
 
-- Run daemon under a non-admin service account
-- Restrict filesystem scope with OS sandboxing and working-dir policy
-- Restrict network egress if running untrusted commands
-- Forward logs/audit events to SIEM
+## Durability and restart behavior
 
-## Future hardening
+- Session metadata is persisted (`session.json`) and recovered on startup.
+- Sessions persisted as `running` are downgraded to `lost` after daemon restart (`failureReason=daemon_restart_lost`).
+- Event logs remain append-only (`events.jsonl`).
 
-- command allow/deny config file with explicit policy engine
-- per-session CPU/memory/time quotas
-- multi-tenant authz boundaries
-- signed remote control-plane identities
+## Operational guidance
+
+- Run daemon under a non-admin user.
+- Restrict working directory scope for automation tasks.
+- Use allowlist/denylist command policy before exposing to untrusted agents.
+- Forward daemon stderr JSON logs to a centralized logging system.
+
+## Known limits (v1.0)
+
+- Local daemon only (no remote authz/authn).
+- No multi-tenant isolation model.
+- No resource quotas for CPU/memory beyond session count and input guardrails.

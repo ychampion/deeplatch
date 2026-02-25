@@ -20,6 +20,38 @@ import { RingBuffer } from "./buffer.js";
 import { EventLog } from "./event-log.js";
 
 const ANSI_PATTERN = /\u001b\[[0-9;]*m/g;
+const SIGNAL_NUMBER_TO_NAME: Record<number, string> = {
+  1: "SIGHUP",
+  2: "SIGINT",
+  3: "SIGQUIT",
+  4: "SIGILL",
+  5: "SIGTRAP",
+  6: "SIGABRT",
+  7: "SIGBUS",
+  8: "SIGFPE",
+  9: "SIGKILL",
+  10: "SIGUSR1",
+  11: "SIGSEGV",
+  12: "SIGUSR2",
+  13: "SIGPIPE",
+  14: "SIGALRM",
+  15: "SIGTERM",
+  17: "SIGCHLD",
+  18: "SIGCONT",
+  19: "SIGSTOP",
+  20: "SIGTSTP",
+  21: "SIGTTIN",
+  22: "SIGTTOU",
+  23: "SIGURG",
+  24: "SIGXCPU",
+  25: "SIGXFSZ",
+  26: "SIGVTALRM",
+  27: "SIGPROF",
+  28: "SIGWINCH",
+  29: "SIGIO",
+  30: "SIGPWR",
+  31: "SIGSYS",
+};
 
 export type Disposable = { dispose(): void };
 
@@ -49,6 +81,11 @@ export interface SessionRuntimeOptions {
     shell?: string;
   }) => PtyLike;
   now?: () => number;
+  autoStart?: boolean;
+  initialSession?: SessionRecord;
+  initialOutputLines?: OutputLine[];
+  initialSequence?: number;
+  onSnapshotChange?: (snapshot: SessionRecord) => void | Promise<void>;
 }
 
 function defaultPtyFactory(options: {
@@ -83,6 +120,14 @@ function regexMatches(regex: RegExp, input: string): boolean {
   return regex.test(input);
 }
 
+function signalNumberToName(signal?: number): string | undefined {
+  if (signal === undefined || signal <= 0) {
+    return undefined;
+  }
+
+  return SIGNAL_NUMBER_TO_NAME[signal] ?? `SIG${signal}`;
+}
+
 export class SessionRuntime extends EventEmitter {
   private readonly state: SessionRecord;
   private readonly outputBuffer: RingBuffer<OutputLine>;
@@ -94,6 +139,7 @@ export class SessionRuntime extends EventEmitter {
     shell?: string;
   }) => PtyLike;
   private readonly now: () => number;
+  private onSnapshotChange?: (snapshot: SessionRecord) => void | Promise<void>;
 
   private pty?: PtyLike;
   private disposables: Disposable[] = [];
@@ -110,20 +156,37 @@ export class SessionRuntime extends EventEmitter {
     this.outputBuffer = new RingBuffer<OutputLine>(options.outputBufferSize ?? BUFFER_SIZE);
     this.ptyFactory = options.ptyFactory ?? defaultPtyFactory;
     this.now = options.now ?? Date.now;
+    this.onSnapshotChange = options.onSnapshotChange;
 
-    this.state = {
-      id: options.id,
-      command: options.command,
-      status: "running",
-      startedAt: new Date(this.now()).toISOString(),
-      tags: { ...(options.tags ?? {}) },
-      metadata: { ...(options.metadata ?? {}) },
-      backendType: "local-pty",
-      failureReason: "none",
-      noOutputTimeoutMs: options.noOutputTimeoutMs,
-    };
+    this.state = options.initialSession
+      ? {
+          ...options.initialSession,
+          tags: { ...options.initialSession.tags },
+          metadata: { ...options.initialSession.metadata },
+        }
+      : {
+          id: options.id,
+          command: options.command,
+          status: "running",
+          startedAt: new Date(this.now()).toISOString(),
+          tags: { ...(options.tags ?? {}) },
+          metadata: { ...(options.metadata ?? {}) },
+          backendType: "local-pty",
+          failureReason: "none",
+          noOutputTimeoutMs: options.noOutputTimeoutMs,
+        };
 
-    this.start(options);
+    const hydratedLines = options.initialOutputLines ?? [];
+    for (const line of hydratedLines) {
+      this.outputBuffer.push(line);
+    }
+
+    const maxHydratedSequence = hydratedLines.length > 0 ? hydratedLines[hydratedLines.length - 1]?.sequence ?? 0 : 0;
+    this.sequence = Math.max(options.initialSequence ?? 0, maxHydratedSequence);
+
+    if (options.autoStart ?? true) {
+      this.start(options);
+    }
   }
 
   public getSnapshot(): SessionRecord {
@@ -156,11 +219,17 @@ export class SessionRuntime extends EventEmitter {
     if (patch.metadata) {
       this.state.metadata = { ...this.state.metadata, ...patch.metadata };
     }
+
+    this.persistSnapshot();
   }
 
   public onEvent(listener: (event: SessionEvent) => void): () => void {
     this.on("event", listener);
     return () => this.off("event", listener);
+  }
+
+  public disableSnapshotPersistence(): void {
+    this.onSnapshotChange = undefined;
   }
 
   public sendInput(input: string): void {
@@ -197,6 +266,9 @@ export class SessionRuntime extends EventEmitter {
     }
 
     this.pendingFailureReason = reason;
+    this.state.failureReason = reason;
+    this.persistSnapshot();
+
     try {
       this.pty.kill(signal);
     } catch {
@@ -283,6 +355,7 @@ export class SessionRuntime extends EventEmitter {
     this.state.status = "lost";
     this.state.failureReason = "daemon_restart_lost";
     this.state.endedAt = new Date(this.now()).toISOString();
+    this.persistSnapshot();
     this.emitEvent("status", "Session marked lost after daemon restart", "daemon_restart_lost");
   }
 
@@ -301,6 +374,7 @@ export class SessionRuntime extends EventEmitter {
 
     this.emitEvent("status", "Session started");
     this.resetInactivityTimer();
+    this.persistSnapshot();
   }
 
   private handleRawOutput(chunk: string): void {
@@ -328,12 +402,12 @@ export class SessionRuntime extends EventEmitter {
 
     this.state.status = "exited";
     this.state.exitCode = exitCode;
-    this.state.signal = signal;
+    this.state.signal = signalNumberToName(signal);
     this.state.endedAt = new Date(this.now()).toISOString();
 
     if (this.pendingFailureReason) {
       this.state.failureReason = this.pendingFailureReason;
-    } else if ((signal ?? 0) > 0) {
+    } else if (signalNumberToName(signal)) {
       this.state.failureReason = "signal_terminated";
     } else if (exitCode !== 0) {
       this.state.failureReason = "exit_code_nonzero";
@@ -341,6 +415,7 @@ export class SessionRuntime extends EventEmitter {
       this.state.failureReason = "none";
     }
 
+    this.persistSnapshot();
     this.emitEvent("exit", `Process exited with code ${exitCode}`, this.state.failureReason);
 
     for (const disposable of this.disposables) {
@@ -407,6 +482,8 @@ export class SessionRuntime extends EventEmitter {
     }
 
     this.pendingFailureReason = "no_output_timeout";
+    this.state.failureReason = "no_output_timeout";
+    this.persistSnapshot();
     this.emitEvent(
       "status",
       `No stdout/stderr received for ${this.state.noOutputTimeoutMs}ms; terminating session`,
@@ -424,5 +501,22 @@ export class SessionRuntime extends EventEmitter {
     }
 
     return undefined;
+  }
+
+  private persistSnapshot(): void {
+    if (!this.onSnapshotChange) {
+      return;
+    }
+
+    try {
+      const maybePromise = this.onSnapshotChange(this.getSnapshot());
+      if (maybePromise) {
+        void Promise.resolve(maybePromise).catch(() => {
+          // Snapshot persistence failures should not break active sessions.
+        });
+      }
+    } catch {
+      // Snapshot persistence failures should not break active sessions.
+    }
   }
 }

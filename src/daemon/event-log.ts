@@ -23,6 +23,10 @@ export class EventLog {
   }
 
   public async readAll(): Promise<SessionEvent[]> {
+    return this.readAllSync();
+  }
+
+  public readAllSync(): SessionEvent[] {
     try {
       const raw = readFileSync(this.filePath, "utf8");
       return raw
@@ -35,7 +39,11 @@ export class EventLog {
   }
 
   public async readOutputLines(): Promise<OutputLine[]> {
-    const events = await this.readAll();
+    return this.readOutputLinesSync();
+  }
+
+  public readOutputLinesSync(): OutputLine[] {
+    const events = this.readAllSync();
     return events
       .filter(isOutputEvent)
       .map((event) => ({

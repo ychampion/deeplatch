@@ -136,7 +136,7 @@ export class DeepLatchClient extends EventEmitter {
     };
   }
 
-  public async getSnapshot(): Promise<unknown> {
+  public async getSnapshot(): Promise<Snapshot> {
     return await this.request<Snapshot>("system.snapshot", {});
   }
 

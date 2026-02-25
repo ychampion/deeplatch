@@ -48,7 +48,8 @@ export async function startDaemon(): Promise<DaemonHandle> {
       DEEPLATCH_SOCKET_PATH: socketPath,
       DEEPLATCH_LOG_LEVEL: "error",
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    // macOS can surface posix_spawn errors in descendants when stdin is ignored.
+    stdio: ["pipe", "pipe", "pipe"],
   });
 
   let stdout = "";
@@ -88,7 +89,7 @@ export async function startMcpWebSocketAdapter(envOverrides: Record<string, stri
       ...process.env,
       ...envOverrides,
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
 
   let stdout = "";

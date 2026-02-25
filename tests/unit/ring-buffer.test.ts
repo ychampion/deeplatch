@@ -23,7 +23,7 @@ describe("RingBuffer", () => {
     expect(buf.size()).toBe(3);
   });
 
-  it("maintains insertion order across multiple wrap-arounds", () => {
+  it("maintains insertion order across wrap-around", () => {
     const buf = new RingBuffer<number>(3);
     for (let i = 1; i <= 7; i += 1) {
       buf.push(i);
@@ -38,17 +38,7 @@ describe("RingBuffer", () => {
     expect(buf.size()).toBe(0);
   });
 
-  it("clear resets the buffer", () => {
-    const buf = new RingBuffer<number>(3);
-    buf.push(1);
-    buf.push(2);
-    buf.clear();
-
-    expect(buf.toArray()).toEqual([]);
-    expect(buf.size()).toBe(0);
-  });
-
-  it("can be reused after clear", () => {
+  it("clear resets and allows reuse", () => {
     const buf = new RingBuffer<number>(2);
     buf.push(1);
     buf.push(2);
@@ -59,7 +49,7 @@ describe("RingBuffer", () => {
     expect(buf.size()).toBe(1);
   });
 
-  it("throws on non-positive capacity", () => {
+  it("throws on invalid capacity", () => {
     expect(() => new RingBuffer<number>(0)).toThrow();
     expect(() => new RingBuffer<number>(-1)).toThrow();
   });

@@ -55,32 +55,34 @@ describe("SessionManager", () => {
       await limitedManager.startSession({ id: "first", command: "echo 1" });
       pty1.emitExit(0);
 
-      // After exit the slot is free
       await expect(limitedManager.startSession({ id: "second", command: "echo 2" })).resolves.toBeDefined();
     });
   });
 
   describe("markRunningSessionsLost", () => {
-    it("marks a running session as lost", async () => {
-      await manager.startSession({ id: "to-lose", command: "echo hi" });
+    it("marks running sessions and preserves exited sessions", async () => {
+      const runningPty = new FakePty();
+      const exitedPty = new FakePty();
+      let callCount = 0;
 
-      manager.markRunningSessionsLost();
+      const isolatedManager = new SessionManager({
+        dataDir: tempDir,
+        ptyFactory: () => (callCount++ === 0 ? runningPty : exitedPty),
+      });
 
-      const session = manager.getSession("to-lose");
-      expect(session.status).toBe("lost");
-      expect(session.failureReason).toBe("daemon_restart_lost");
-      expect(session.endedAt).toBeDefined();
-    });
+      await isolatedManager.startSession({ id: "running", command: "echo hi" });
+      await isolatedManager.startSession({ id: "done", command: "echo done" });
+      exitedPty.emitExit(0);
 
-    it("does not mark already-exited sessions as lost", async () => {
-      await manager.startSession({ id: "already-done", command: "echo hi" });
-      fakePty.emitExit(0);
+      isolatedManager.markRunningSessionsLost();
 
-      manager.markRunningSessionsLost();
-
-      const session = manager.getSession("already-done");
-      expect(session.status).toBe("exited");
-      expect(session.failureReason).not.toBe("daemon_restart_lost");
+      const runningSession = isolatedManager.getSession("running");
+      const doneSession = isolatedManager.getSession("done");
+      expect(runningSession.status).toBe("lost");
+      expect(runningSession.failureReason).toBe("daemon_restart_lost");
+      expect(runningSession.endedAt).toBeDefined();
+      expect(doneSession.status).toBe("exited");
+      expect(doneSession.failureReason).not.toBe("daemon_restart_lost");
     });
   });
 
@@ -165,7 +167,7 @@ describe("SessionManager", () => {
       fakePty.emitData("line\n");
 
       expect(events.length).toBeGreaterThan(0);
-      expect(events.every((e) => e.correlationId === "trace-xyz")).toBe(true);
+      expect(events.every((event) => event.correlationId === "trace-xyz")).toBe(true);
     });
 
     it("is undefined when not provided", async () => {

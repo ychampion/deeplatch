@@ -71,10 +71,10 @@ export interface SessionRuntimeOptions {
   shell?: string;
   tags?: Record<string, string>;
   metadata?: Record<string, unknown>;
+  correlationId?: string;
   noOutputTimeoutMs: number;
   outputBufferSize?: number;
   eventLog: EventLog;
-  correlationId?: string;
   ptyFactory?: (options: {
     command: string;
     cwd?: string;
@@ -158,19 +158,29 @@ export class SessionRuntime extends EventEmitter {
     this.ptyFactory = options.ptyFactory ?? defaultPtyFactory;
     this.now = options.now ?? Date.now;
     this.onSnapshotChange = options.onSnapshotChange;
+    const hydratedLines = options.initialOutputLines ?? [];
+    this.state = options.initialSession
+      ? {
+          ...options.initialSession,
+          tags: { ...options.initialSession.tags },
+          metadata: { ...options.initialSession.metadata },
+        }
+      : {
+          id: options.id,
+          command: options.command,
+          status: "running",
+          startedAt: new Date(this.now()).toISOString(),
+          tags: { ...(options.tags ?? {}) },
+          metadata: { ...(options.metadata ?? {}) },
+          backendType: "local-pty",
+          failureReason: "none",
+          noOutputTimeoutMs: options.noOutputTimeoutMs,
+          correlationId: options.correlationId,
+        };
 
-    this.state = {
-      id: options.id,
-      command: options.command,
-      status: "running",
-      startedAt: new Date(this.now()).toISOString(),
-      tags: { ...(options.tags ?? {}) },
-      metadata: { ...(options.metadata ?? {}) },
-      backendType: "local-pty",
-      failureReason: "none",
-      noOutputTimeoutMs: options.noOutputTimeoutMs,
-      correlationId: options.correlationId,
-    };
+    for (const line of hydratedLines) {
+      this.outputBuffer.push(line);
+    }
 
     const maxHydratedSequence = hydratedLines.length > 0 ? hydratedLines[hydratedLines.length - 1]?.sequence ?? 0 : 0;
     this.sequence = Math.max(options.initialSequence ?? 0, maxHydratedSequence);
@@ -435,8 +445,8 @@ export class SessionRuntime extends EventEmitter {
       timestamp: new Date(this.now()).toISOString(),
       data,
       sequence: this.sequence,
-      reason,
       correlationId: this.state.correlationId,
+      reason,
     };
 
     void this.eventLog.append(event).catch(() => {

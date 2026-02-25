@@ -158,11 +158,13 @@ const TOOL_CATALOG: McpToolDescriptor[] = [
       properties: {
         id: { type: "string" },
         command: { type: "string" },
+        env: { type: "object" },
         no_output_timeout_ms: { type: "number" },
         tags: { type: "object" },
         metadata: { type: "object" },
         cwd: { type: "string" },
         shell: { type: "string" },
+        correlation_id: { type: "string" },
       },
       required: ["id", "command"],
     },
@@ -324,11 +326,13 @@ export class DeepLatchMcpServer {
         return await this.client.startSession({
           id: requiredString(args, "id"),
           command: requiredString(args, "command"),
+          env: optionalStringRecord(args, "env"),
           noOutputTimeoutMs: optionalNumber(args, "no_output_timeout_ms"),
           tags: optionalStringRecord(args, "tags"),
           metadata: optionalRecord(args, "metadata"),
           cwd: optionalString(args, "cwd"),
           shell: optionalString(args, "shell"),
+          correlationId: optionalString(args, "correlation_id"),
         });
       case "get_session":
         return await this.client.getSession(requiredString(args, "id"));
@@ -470,11 +474,13 @@ export function createMcpServer(client: DeepLatchClient): McpServerBundle {
       inputSchema: {
         id: z.string().min(1),
         command: z.string().min(1),
+        env: z.record(z.string(), z.string()).optional(),
         no_output_timeout_ms: z.number().int().nonnegative().optional(),
         tags: z.record(z.string(), z.string()).optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
         cwd: z.string().optional(),
         shell: z.string().optional(),
+        correlation_id: z.string().optional(),
       },
     },
     toolHandler(runtime, "start_session"),

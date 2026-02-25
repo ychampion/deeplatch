@@ -111,7 +111,7 @@ function defaultPtyFactory(options: {
 
   const spawnOptions = {
     name: "xterm-256color",
-    cwd: options.cwd,
+    cwd: options.cwd ?? process.cwd(),
     env: {
       ...process.env,
       ...(options.env ?? {}),

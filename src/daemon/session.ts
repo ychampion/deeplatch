@@ -124,10 +124,19 @@ function defaultPtyFactory(options: {
     return ptySpawn(shell, args, spawnOptions);
   } catch (error) {
     if (process.platform !== "win32" && shell !== "/bin/sh") {
-      return ptySpawn("/bin/sh", ["-lc", options.command], spawnOptions);
+      try {
+        return ptySpawn("/bin/sh", ["-lc", options.command], spawnOptions);
+      } catch (fallbackError) {
+        const primaryMessage = error instanceof Error ? error.message : String(error);
+        const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+        throw new Error(
+          `PTY spawn failed: shell=${shell}, fallback=/bin/sh, cwd=${spawnOptions.cwd}, primary=${primaryMessage}, fallback=${fallbackMessage}`,
+        );
+      }
     }
 
-    throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`PTY spawn failed: shell=${shell}, cwd=${spawnOptions.cwd}, error=${message}`);
   }
 }
 

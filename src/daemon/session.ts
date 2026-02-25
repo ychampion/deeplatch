@@ -109,7 +109,7 @@ function defaultPtyFactory(options: {
         : ["/d", "/s", "/c", options.command]
       : ["-lc", options.command];
 
-  const ptyProcess: IPty = ptySpawn(shell, args, {
+  const spawnOptions = {
     name: "xterm-256color",
     cwd: options.cwd,
     env: {
@@ -118,9 +118,17 @@ function defaultPtyFactory(options: {
     },
     cols: 120,
     rows: 30,
-  });
+  } satisfies Parameters<typeof ptySpawn>[2];
 
-  return ptyProcess;
+  try {
+    return ptySpawn(shell, args, spawnOptions);
+  } catch (error) {
+    if (process.platform !== "win32" && shell !== "/bin/sh") {
+      return ptySpawn("/bin/sh", ["-lc", options.command], spawnOptions);
+    }
+
+    throw error;
+  }
 }
 
 function stripAnsi(text: string): string {

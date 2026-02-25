@@ -95,8 +95,19 @@ function defaultPtyFactory(options: {
   env?: Record<string, string>;
   shell?: string;
 }): PtyLike {
-  const shell = options.shell ?? (process.platform === "win32" ? "powershell.exe" : process.env.SHELL ?? "/bin/bash");
-  const args = process.platform === "win32" ? ["-NoProfile", "-Command", options.command] : ["-lc", options.command];
+  const configuredShell = resolveShellExecutable(options.shell);
+
+  const shell =
+    process.platform === "win32"
+      ? configuredShell ?? "powershell.exe"
+      : configuredShell ?? resolveShellExecutable(process.env.SHELL) ?? "/bin/bash";
+
+  const args =
+    process.platform === "win32"
+      ? isPowerShellExecutable(shell)
+        ? ["-NoProfile", "-Command", options.command]
+        : ["/d", "/s", "/c", options.command]
+      : ["-lc", options.command];
 
   const ptyProcess: IPty = ptySpawn(shell, args, {
     name: "xterm-256color",
@@ -114,6 +125,30 @@ function defaultPtyFactory(options: {
 
 function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, "");
+}
+
+function resolveShellExecutable(shell: string | undefined): string | undefined {
+  if (!shell) {
+    return undefined;
+  }
+
+  const trimmed = shell.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+
+  const quotedMatch = trimmed.match(/^"([^"]+)"(?:\s|$)|^'([^']+)'(?:\s|$)/);
+  if (quotedMatch) {
+    return quotedMatch[1] ?? quotedMatch[2];
+  }
+
+  const firstToken = trimmed.split(/\s+/, 1)[0];
+  return firstToken?.length ? firstToken : undefined;
+}
+
+function isPowerShellExecutable(executable: string): boolean {
+  const normalized = executable.toLowerCase();
+  return normalized.includes("powershell") || normalized.includes("pwsh");
 }
 
 function regexMatches(regex: RegExp, input: string): boolean {

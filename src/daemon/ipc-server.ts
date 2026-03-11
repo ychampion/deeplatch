@@ -117,22 +117,42 @@ export class IpcServer {
         return await this.manager.deleteSession((params as { id: string }).id);
       case IPC_METHODS.SESSION_GET_OUTPUT:
         return this.manager.getOutput(params as never);
+      case IPC_METHODS.SESSION_GET_CONTEXT:
+        return this.manager.getSessionContext(params as never);
+      case IPC_METHODS.SESSION_GET_CONVENTIONS:
+        return this.manager.getConventions((params as { id: string }).id);
+      case IPC_METHODS.SESSION_GET_MEMORY_PROPOSALS:
+        return this.manager.getMemoryProposals((params as { id: string }).id);
+      case IPC_METHODS.SESSION_SUMMARY:
+        return this.manager.getSessionSummary(params as never);
       case IPC_METHODS.SESSION_SEND_INPUT:
-        return this.manager.sendInput((params as { id: string }).id, (params as { input: string }).input);
+        return this.manager.sendInput((params as { id: string }).id, (params as { input: string }).input, (params as { clientId?: string }).clientId);
       case IPC_METHODS.SESSION_WAIT_FOR:
         return await this.manager.waitFor(params as never);
       case IPC_METHODS.SESSION_STOP:
-        return this.manager.stopSession((params as { id: string; signal?: string }).id, (params as { signal?: string }).signal);
+        return this.manager.stopSession((params as { id: string; signal?: string }).id, (params as { signal?: string }).signal, (params as { clientId?: string }).clientId);
+      case IPC_METHODS.SESSION_ACQUIRE:
+        return this.manager.acquireSessionLease(params as never);
+      case IPC_METHODS.SESSION_OBSERVE:
+        return this.manager.observeSession(params as never);
+      case IPC_METHODS.SESSION_RELEASE:
+        return this.manager.releaseSessionLease(params as never);
       case IPC_METHODS.SESSION_SUBSCRIBE:
         return this.subscribeSocket(socket, (params as { id: string }).id);
       case IPC_METHODS.SESSION_UNSUBSCRIBE:
         return this.unsubscribeSocket(socket, (params as { id: string }).id);
       case IPC_METHODS.SYSTEM_SNAPSHOT:
         return this.manager.getSnapshot();
+      case IPC_METHODS.SYSTEM_PRUNE:
+        return await this.manager.pruneSessions(params as never);
       case IPC_METHODS.SYSTEM_CAPABILITIES:
         return this.manager.getCapabilities();
       case IPC_METHODS.SYSTEM_PING:
         return { ok: true };
+      case IPC_METHODS.SYSTEM_GET_RESOURCES:
+        return this.manager.getResources();
+      case IPC_METHODS.SYSTEM_FIND_RESOURCE:
+        return await this.manager.findResource((params as { port: number }).port);
       default:
         throw new Error(`Unknown method ${method}`);
     }

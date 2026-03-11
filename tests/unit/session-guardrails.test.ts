@@ -117,4 +117,49 @@ describe("SessionRuntime guardrails", () => {
 
     expect(() => session.sendInput("a")).not.toThrow();
   });
+
+  it("cleans up stopAndWaitForExit timer and listener on success", async () => {
+    const fakePty = new FakePty();
+    const session = new SessionRuntime({
+      id: "stop-success",
+      command: "echo hello",
+      noOutputTimeoutMs: 0,
+      eventLog: new EventLog("stop-success", tempDir),
+      ptyFactory: () => fakePty,
+    });
+
+    await session.stopAndWaitForExit("SIGTERM", "killed_by_user", 50);
+
+    expect(session.listenerCount("event")).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cleans up stopAndWaitForExit timer and listener on timeout", async () => {
+    const fakePty = new NeverExitFakePty();
+    const session = new SessionRuntime({
+      id: "stop-timeout",
+      command: "echo hello",
+      noOutputTimeoutMs: 0,
+      eventLog: new EventLog("stop-timeout", tempDir),
+      ptyFactory: () => fakePty,
+    });
+
+    const stopPromise = session.stopAndWaitForExit("SIGTERM", "killed_by_user", 50).then(
+      () => null,
+      (error) => error,
+    );
+    await vi.advanceTimersByTimeAsync(51);
+
+    const error = await stopPromise;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Timed out waiting for session stop-timeout to exit after stop/);
+    expect(session.listenerCount("event")).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
+
+class NeverExitFakePty extends FakePty {
+  public override kill(signal?: string): void {
+    this.killSignals.push(signal);
+  }
+}

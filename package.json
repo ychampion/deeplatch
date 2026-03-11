@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": false,
   "license": "MIT",
+  "types": "./dist/index.d.ts",
   "files": [
     "dist",
     "README.md",
@@ -20,30 +21,44 @@
     "url": "https://github.com/ychampion/deeplatch.git"
   },
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
   "bin": {
-    "deeplatch": "./dist/cli/index.js"
+    "deeplatch": "dist/cli/index.js"
   },
   "scripts": {
     "build": "tsup",
+    "setup": "bun run build && bun link",
     "dev": "tsup --watch",
     "test": "vitest run tests/unit tests/integration",
     "test:e2e": "bun run build && vitest run tests/e2e",
     "daemon:start": "node dist/daemon/index.js",
     "mcp:start": "node dist/mcp/index.js",
     "mcp:ws": "node dist/mcp/websocket.js",
-    "mcp:inspect": "bunx @modelcontextprotocol/inspector node dist/mcp/index.js"
+    "mcp:inspect": "bunx @modelcontextprotocol/inspector node dist/mcp/index.js",
+    "repl": "node dist/cli/index.js repl"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.22.0",
     "commander": "^14.0.2",
+    "ink": "^6.8.0",
+    "ink-big-text": "^2.0.0",
+    "ink-gradient": "^4.0.0",
     "node-pty": "^1.0.0",
+    "oh-my-logo": "^0.4.0",
     "pino": "^10.1.0",
+    "react": "^19.2.4",
     "ws": "^8.18.3",
     "xterm-headless": "^5.3.0",
     "zod": "^4.1.11"
   },
   "devDependencies": {
     "@types/node": "^24.6.0",
+    "@types/react": "^19.2.14",
     "@types/ws": "^8.18.1",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",

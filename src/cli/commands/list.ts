@@ -2,18 +2,39 @@ import type { Command } from "commander";
 import type { Session } from "../../shared/types.js";
 import { registerAsyncAction, withClient } from "./common.js";
 
+function formatBytes(bytes: number | undefined): string {
+  if (!bytes || bytes <= 0) {
+    return "0 B";
+  }
+
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function printTable(sessions: Session[]): void {
   if (sessions.length === 0) {
     process.stdout.write("No sessions found.\n");
     return;
   }
 
-  const headers = ["ID", "STATUS", "FAILURE", "PID", "STARTED"];
+  const showPorts = sessions.some((session) => (session.ports?.length ?? 0) > 0);
+  const showOwner = sessions.some((session) => Boolean(session.lease?.owner));
+  const headers = ["ID", "STATUS", "FAILURE", ...(showOwner ? ["OWNER"] : []), ...(showPorts ? ["PORTS"] : []), "PID", "DISK", "STARTED"];
   const rows = sessions.map((session) => [
     session.id,
     session.status,
     session.failureReason,
+    ...(showOwner ? [session.lease?.owner ?? "-"] : []),
+    ...(showPorts ? [(session.ports?.length ?? 0) > 0 ? session.ports!.join(",") : "-"] : []),
     session.pid ? String(session.pid) : "-",
+    formatBytes(session.diskUsageBytes),
     session.startedAt,
   ]);
 

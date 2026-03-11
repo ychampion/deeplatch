@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -83,6 +84,74 @@ describe("SessionManager restart recovery", () => {
     expect(metadata.failureReason).toBe("killed_by_user");
   });
 
+  it("deleteSession mirrors exit cleanup by removing watchers and closing tracked resources", async () => {
+    const repoRoot = path.join(tempDir, "repo");
+    const cwd = path.join(repoRoot, "apps", "web");
+    const agentsPath = path.join(repoRoot, "AGENTS.md");
+    const fakePty = new FakePty();
+    const manager = new SessionManager({
+      dataDir: tempDir,
+      ptyFactory: () => fakePty,
+      resourceRegistryOptions: {
+        autoStart: false,
+        portDetector: {
+          listOpenPorts: async () => [{ pid: 42, port: 8111 }],
+        },
+        pidTreeResolver: {
+          getPidTree: async () => new Set([42]),
+        },
+      },
+    });
+
+    await mkdir(path.join(repoRoot, ".git"), { recursive: true });
+    await mkdir(cwd, { recursive: true });
+    await writeFile(agentsPath, "# Agents\nInitial conventions\n", "utf8");
+
+    await manager.startSession({
+      id: "delete-cleanup",
+      command: "echo hello",
+      cwd,
+    });
+    await manager.pollResources();
+
+    expect(manager.getSession("delete-cleanup").ports).toEqual([8111]);
+    expect(((manager as unknown as { conventionWatchers: Map<string, unknown[]> }).conventionWatchers).has("delete-cleanup")).toBe(true);
+
+    await manager.deleteSession("delete-cleanup");
+    await writeFile(agentsPath, "# Agents\nUpdated conventions\n", "utf8");
+
+    const closedResource = manager.getResources().find((resource) => resource.sessionId === "delete-cleanup" && resource.port === 8111);
+
+    expect(((manager as unknown as { conventionWatchers: Map<string, unknown[]> }).conventionWatchers).has("delete-cleanup")).toBe(false);
+    expect(closedResource).toMatchObject({
+      sessionId: "delete-cleanup",
+      port: 8111,
+      status: "closed",
+    });
+    expect(closedResource?.closedAt).toBeTypeOf("string");
+  });
+
+  it("does not recreate the session directory after async PTY exit during delete", async () => {
+    const asyncPty = new AsyncExitFakePty();
+    const manager = new SessionManager({
+      dataDir: tempDir,
+      ptyFactory: () => asyncPty,
+    });
+
+    await manager.startSession({
+      id: "async-delete",
+      command: "echo hello",
+    });
+
+    const sessionDir = path.join(tempDir, SESSION_DIR_NAME, "async-delete");
+
+    await manager.deleteSession("async-delete");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(asyncPty.killSignals.length).toBeGreaterThan(0);
+    expect(existsSync(sessionDir)).toBe(false);
+  });
+
   it("writes audit.jsonl for start/stop/kill/delete actions", async () => {
     const fakePty = new FakePty();
     const manager = new SessionManager({
@@ -120,3 +189,10 @@ describe("SessionManager restart recovery", () => {
     expect(lines.some((entry) => entry.action === "delete")).toBe(true);
   });
 });
+
+class AsyncExitFakePty extends FakePty {
+  public override kill(signal?: string): void {
+    this.killSignals.push(signal);
+    setTimeout(() => this.emitExit(143, 15), 10);
+  }
+}

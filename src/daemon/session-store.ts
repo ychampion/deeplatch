@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { SESSION_DIR_NAME } from "../shared/constants.js";
+import { assertValidSessionId } from "../shared/session-id.js";
 import type { Session } from "../shared/types.js";
 
 const SESSION_METADATA_FILE = "session.json";
@@ -38,6 +39,12 @@ function toSession(value: unknown): Session | undefined {
     return undefined;
   }
 
+  try {
+    assertValidSessionId(value.id);
+  } catch {
+    return undefined;
+  }
+
   return value as unknown as Session;
 }
 
@@ -46,7 +53,7 @@ export function getSessionsDir(dataDir: string): string {
 }
 
 export function getSessionDir(dataDir: string, sessionId: string): string {
-  return path.join(getSessionsDir(dataDir), sessionId);
+  return path.join(getSessionsDir(dataDir), assertValidSessionId(sessionId));
 }
 
 export function getSessionMetadataPath(dataDir: string, sessionId: string): string {
@@ -60,7 +67,7 @@ export function writeSessionMetadata(dataDir: string, session: Session): void {
 }
 
 export function deleteSessionMetadata(dataDir: string, sessionId: string): void {
-  rmSync(getSessionMetadataPath(dataDir, sessionId), { force: true });
+  rmSync(getSessionDir(dataDir, sessionId), { recursive: true, force: true });
 }
 
 export function readAllSessionMetadata(dataDir: string): Session[] {
@@ -76,8 +83,8 @@ export function readAllSessionMetadata(dataDir: string): Session[] {
   const sessions: Session[] = [];
 
   for (const sessionId of entries) {
-    const metadataPath = getSessionMetadataPath(dataDir, sessionId);
     try {
+      const metadataPath = getSessionMetadataPath(dataDir, sessionId);
       const raw = readFileSync(metadataPath, "utf8");
       const parsed = JSON.parse(raw) as unknown;
       const session = toSession(parsed);

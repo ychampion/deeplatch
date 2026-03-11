@@ -3,13 +3,19 @@ import net from "node:net";
 import { IPC_NOTIFICATION_METHODS } from "../shared/constants.js";
 import { DeepLatchError } from "../shared/errors.js";
 import { getSocketPath } from "../shared/ipc-transport.js";
-import type {
-  ErrorCode,
-} from "../shared/errors.js";
+import type { ErrorCode } from "../shared/errors.js";
 import type {
   Capabilities,
   OutputLine,
+  PruneSessionsParams,
+  PruneSessionsResult,
   Session,
+  SessionContext,
+  SessionConventions,
+  SessionListParams,
+  SessionMemoryProposals,
+  SessionResource,
+  SessionSummary,
   SessionUpdatePatch,
   Snapshot,
   StartSessionParams,
@@ -21,7 +27,6 @@ import type {
   JsonRpcResponse,
   SessionEventNotification,
 } from "./protocol.js";
-import type { SessionListParams } from "../shared/types.js";
 
 interface PendingRequest {
   resolve: (value: any) => void;
@@ -45,14 +50,21 @@ function parseRpcError(error: { message: string; data?: unknown }): DeepLatchErr
 
 export class DeepLatchClient extends EventEmitter {
   private readonly socketPath: string;
+  private readonly clientId: string;
   private socket?: net.Socket;
   private buffer = "";
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
+  private readonly subscriptionCounts = new Map<string, number>();
 
-  public constructor(socketPath = getSocketPath()) {
+  public constructor(socketPath = getSocketPath(), clientId = process.env.DEEPLATCH_CLIENT_ID ?? `deeplatch-${process.pid}-${Math.random().toString(16).slice(2, 10)}`) {
     super();
     this.socketPath = socketPath;
+    this.clientId = clientId;
+  }
+
+  public getClientId(): string {
+    return this.clientId;
   }
 
   public async connect(): Promise<void> {
@@ -78,10 +90,15 @@ export class DeepLatchClient extends EventEmitter {
     this.socket?.end();
     this.socket?.destroy();
     this.socket = undefined;
+    this.subscriptionCounts.clear();
+    this.removeAllListeners(IPC_NOTIFICATION_METHODS.SESSION_EVENT);
   }
 
   public async startSession(params: StartSessionParams): Promise<Session> {
-    const result = await this.request<{ session: Session }>("session.start", params);
+    const result = await this.request<{ session: Session }>("session.start", {
+      ...params,
+      cwd: params.cwd ?? process.cwd(),
+    });
     return result.session;
   }
 
@@ -105,12 +122,28 @@ export class DeepLatchClient extends EventEmitter {
     return await this.request<OutputLine[]>("session.getOutput", { id, sinceSequence, count });
   }
 
+  public async getSessionContext(id: string, sinceSequence?: number): Promise<SessionContext> {
+    return await this.request<SessionContext>("session.getContext", { id, sinceSequence });
+  }
+
+  public async getConventions(id: string): Promise<SessionConventions> {
+    return await this.request<SessionConventions>("session.getConventions", { id });
+  }
+
+  public async getMemoryProposals(id: string): Promise<SessionMemoryProposals> {
+    return await this.request<SessionMemoryProposals>("session.getMemoryProposals", { id });
+  }
+
+  public async getSessionSummary(id: string, tailLines?: number): Promise<SessionSummary> {
+    return await this.request<SessionSummary>("session.summary", { id, tailLines });
+  }
+
   public async stopSession(id: string, signal?: string): Promise<{ stopped: true }> {
-    return await this.request<{ stopped: true }>("session.stop", { id, signal });
+    return await this.request<{ stopped: true }>("session.stop", { id, signal, clientId: this.clientId });
   }
 
   public async sendInput(id: string, input: string): Promise<{ accepted: true }> {
-    return await this.request<{ accepted: true }>("session.sendInput", { id, input });
+    return await this.request<{ accepted: true }>("session.sendInput", { id, input, clientId: this.clientId });
   }
 
   public async waitForSession(id: string, pattern: string, timeoutMs?: number, flags?: string): Promise<WaitForResult> {
@@ -118,7 +151,10 @@ export class DeepLatchClient extends EventEmitter {
   }
 
   public async subscribe(id: string, listener: (event: SessionEventNotification["params"]) => void): Promise<() => void> {
-    await this.request<{ subscribed: boolean }>("session.subscribe", { id });
+    const activeCount = this.subscriptionCounts.get(id) ?? 0;
+    if (activeCount === 0) {
+      await this.request<{ subscribed: boolean }>("session.subscribe", { id });
+    }
 
     const wrapped = (event: SessionEventNotification["params"]): void => {
       if (event?.sessionId === id) {
@@ -127,17 +163,56 @@ export class DeepLatchClient extends EventEmitter {
     };
 
     this.on(IPC_NOTIFICATION_METHODS.SESSION_EVENT, wrapped);
+    this.subscriptionCounts.set(id, activeCount + 1);
 
+    let closed = false;
     return () => {
+      if (closed) {
+        return;
+      }
+
+      closed = true;
       this.off(IPC_NOTIFICATION_METHODS.SESSION_EVENT, wrapped);
-      void this.request<{ unsubscribed: boolean }>("session.unsubscribe", { id }).catch(() => {
-        // Ignore network teardown race conditions.
-      });
+
+      const remaining = Math.max((this.subscriptionCounts.get(id) ?? 1) - 1, 0);
+      if (remaining === 0) {
+        this.subscriptionCounts.delete(id);
+        void this.request<{ unsubscribed: boolean }>("session.unsubscribe", { id }).catch(() => {
+          // Ignore network teardown race conditions.
+        });
+        return;
+      }
+
+      this.subscriptionCounts.set(id, remaining);
     };
   }
 
   public async getSnapshot(): Promise<Snapshot> {
     return await this.request<Snapshot>("system.snapshot", {});
+  }
+
+  public async pruneSessions(params: PruneSessionsParams = {}): Promise<PruneSessionsResult> {
+    return await this.request<PruneSessionsResult>("system.prune", params);
+  }
+
+  public async getResources(): Promise<SessionResource[]> {
+    return await this.request<SessionResource[]>("system.getResources", {});
+  }
+
+  public async findResource(port: number): Promise<SessionResource | null> {
+    return await this.request<SessionResource | null>("system.findResource", { port });
+  }
+
+  public async acquireSession(id: string, role: "driver" | "observer" = "driver", ttlMs?: number): Promise<{ granted: boolean; lease?: Session["lease"] }> {
+    return await this.request<{ granted: boolean; lease?: Session["lease"] }>("session.acquire", { id, clientId: this.clientId, role, ttlMs });
+  }
+
+  public async observeSession(id: string, ttlMs?: number): Promise<{ granted: boolean; lease?: Session["lease"] }> {
+    return await this.request<{ granted: boolean; lease?: Session["lease"] }>("session.observe", { id, clientId: this.clientId, role: "observer", ttlMs });
+  }
+
+  public async releaseSession(id: string): Promise<{ released: boolean }> {
+    return await this.request<{ released: boolean }>("session.release", { id, clientId: this.clientId });
   }
 
   public async getCapabilities(): Promise<Capabilities> {

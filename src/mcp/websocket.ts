@@ -3,10 +3,8 @@ import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { DeepLatchClient } from "../api/client.js";
 import { logger } from "../shared/logger.js";
 import { DeepLatchMcpServer } from "./server.js";
+import { resolveWebSocketConfig } from "./websocket-config.js";
 
-const HOST = "127.0.0.1";
-const PORT = 8765;
-const PATH = "/mcp";
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const MAX_OUTBOUND_EVENTS_PER_CLIENT = 1_000;
 
@@ -134,6 +132,7 @@ function sendWsModeError(
 }
 
 async function main(): Promise<void> {
+  const config = resolveWebSocketConfig();
   const client = new DeepLatchClient();
   await client.connect();
 
@@ -145,7 +144,7 @@ async function main(): Promise<void> {
 
   const wsServer = new WebSocketServer({
     server: httpServer,
-    path: PATH,
+    path: config.path,
   });
 
   const cleanupSocket = async (socket: WebSocket): Promise<void> => {
@@ -469,8 +468,8 @@ async function main(): Promise<void> {
   }, HEARTBEAT_INTERVAL_MS);
 
   await new Promise<void>((resolve) => {
-    httpServer.listen(PORT, HOST, () => {
-      logger.info({ url: `ws://${HOST}:${PORT}${PATH}` }, "DeepLatch WebSocket MCP adapter listening");
+    httpServer.listen(config.port, config.host, () => {
+      logger.info({ url: `ws://${config.host}:${config.port}${config.path}` }, "DeepLatch WebSocket MCP adapter listening");
       resolve();
     });
   });

@@ -91,8 +91,44 @@ describe("DeepLatch end-to-end", () => {
         DEEPLATCH_LOG_LEVEL: "error",
       };
 
-      const start = await runCli(["start", ...unixOrWindowsParts(`echo ${marker}`, `Write-Output ${marker}`), "--id", id], env);
+      const start = await runCli(
+        [
+          "start",
+          ...unixOrWindowsParts("echo $DEEPLATCH_CLI_VAR", "Write-Output $env:DEEPLATCH_CLI_VAR"),
+          "--id",
+          id,
+          "--env",
+          `DEEPLATCH_CLI_VAR=${marker}`,
+          "--tag",
+          "team=cli",
+          "--metadata",
+          '{"owner":"e2e"}',
+          "--correlation-id",
+          "trace-cli-e2e",
+        ],
+        env,
+      );
       expect(start.code).toBe(0);
+      expect(start.stdout).toContain('"correlationId": "trace-cli-e2e"');
+
+      const ping = await runCli(["ping"], env);
+      expect(ping.code).toBe(0);
+      expect(ping.stdout).toContain('"ok": true');
+
+      const capabilities = await runCli(["capabilities"], env);
+      expect(capabilities.code).toBe(0);
+      expect(capabilities.stdout).toContain('"maxConcurrentSessions"');
+
+      const get = await runCli(["get", id], env);
+      expect(get.code).toBe(0);
+      expect(get.stdout).toContain('"team": "cli"');
+      expect(get.stdout).toContain('"owner": "e2e"');
+      expect(get.stdout).toContain('"correlationId": "trace-cli-e2e"');
+
+      const update = await runCli(["update", id, "--tag", "phase=e2e", "--metadata", '{"priority":1}'], env);
+      expect(update.code).toBe(0);
+      expect(update.stdout).toContain('"phase": "e2e"');
+      expect(update.stdout).toContain('"priority": 1');
 
       const wait = await runCli(["wait-for", id, "--pattern", marker, "--timeout-ms", "10000"], env);
       expect(wait.code).toBe(0);
@@ -117,6 +153,102 @@ describe("DeepLatch end-to-end", () => {
       );
     }
   }, 40_000);
+
+  it("summarizes failed sessions through the CLI", async () => {
+    const id = "e2e-summary";
+    const env = {
+      DEEPLATCH_DATA_DIR: daemon.dataDir,
+      DEEPLATCH_SOCKET_PATH: daemon.socketPath,
+      DEEPLATCH_LOG_LEVEL: "error",
+    };
+
+    await client.startSession({
+      id,
+      command: unixOrWindowsCommand(
+        "echo compiling && echo cannot find module left-pad && exit 1",
+        "Write-Output compiling; Write-Output 'cannot find module left-pad'; exit 1",
+      ),
+    });
+
+    await waitForSessionExit(client, id, 10_000);
+
+    const result = await runCli(["summary", id], env);
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("failed at line");
+    expect(result.stdout).toContain("cannot find module left-pad");
+  });
+
+  it("shows compact runtime context through the CLI", async () => {
+    const id = "e2e-context";
+    const env = {
+      DEEPLATCH_DATA_DIR: daemon.dataDir,
+      DEEPLATCH_SOCKET_PATH: daemon.socketPath,
+      DEEPLATCH_LOG_LEVEL: "error",
+    };
+
+    await client.startSession({
+      id,
+      command: unixOrWindowsCommand(
+        "echo first && echo error: missing dependency 1>&2 && echo failed 1>&2 && echo fatal retry aborted 1>&2",
+        "Write-Output first; [Console]::Error.WriteLine('error: missing dependency'); [Console]::Error.WriteLine('failed'); [Console]::Error.WriteLine('fatal retry aborted')",
+      ),
+    });
+
+    await waitForSessionExit(client, id, 10_000);
+
+    const result = await runCli(["context", id, "--json"], env);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('"sessionId": "e2e-context"');
+    expect(result.stdout).toContain('"incidents"');
+    expect(result.stdout).toContain('"stderr_spike"');
+  });
+
+  it("starts chained sessions after a successful CLI start", async () => {
+    const parentId = "e2e-chain-parent";
+    const childId = "e2e-chain-child";
+    const childMarker = "DEEPLATCH_CHAIN_CHILD";
+    const env = {
+      DEEPLATCH_DATA_DIR: daemon.dataDir,
+      DEEPLATCH_SOCKET_PATH: daemon.socketPath,
+      DEEPLATCH_LOG_LEVEL: "error",
+    };
+
+    const start = await runCli(
+      [
+        "start",
+        ...unixOrWindowsParts("echo parent-done", "Write-Output parent-done"),
+        "--id",
+        parentId,
+        "--then",
+        unixOrWindowsCommand(`echo ${childMarker}`, `Write-Output ${childMarker}`),
+        "--then-id",
+        childId,
+      ],
+      env,
+    );
+
+    expect(start.code).toBe(0);
+
+    await waitForCondition(async () => {
+      try {
+        await client.getSession(childId);
+        return true;
+      } catch {
+        return false;
+      }
+    }, 10_000);
+
+    const childWait = await client.waitForSession(childId, childMarker, 10_000);
+    expect(childWait.matched).toBe(true);
+
+    const parent = await client.getSession(parentId);
+    const child = await waitForSessionExit(client, childId, 10_000);
+
+    expect(parent.chain?.status).toBe("started");
+    expect(parent.chain?.childSessionId).toBe(childId);
+    expect(child.spawnedBySessionId).toBe(parentId);
+  }, 30_000);
 });
 
 async function waitForSessionExit(client: DeepLatchClient, id: string, timeoutMs: number): Promise<Session> {

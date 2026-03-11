@@ -18,32 +18,47 @@ export function registerLogsCommand(program: Command): void {
     const client = new DeepLatchClient();
 
     try {
-      const output = await client.getOutput(id, undefined, options.count);
-      for (const line of output) {
-        process.stdout.write(`${formatLine(line)}\n`);
+      let lastSequence = 0;
+      const seenSequences = new Set<number>();
+
+      const printLine = (sequence: number, line: string): void => {
+        if (seenSequences.has(sequence)) {
+          return;
+        }
+
+        seenSequences.add(sequence);
+        lastSequence = Math.max(lastSequence, sequence);
+        process.stdout.write(`${sequence}: ${line}\n`);
+      };
+
+      const initialOutput = await client.getOutput(id, undefined, options.count);
+      for (const line of initialOutput) {
+        printLine(line.sequence, line.line);
       }
+
+      lastSequence = initialOutput[initialOutput.length - 1]?.sequence ?? 0;
 
       if (!options.follow) {
         return;
       }
 
+      const initialSession = await client.getSession(id);
+      if (initialSession.status !== "running") {
+        return;
+      }
+
       await new Promise<void>(async (resolve) => {
-        const unsubscribe = await client.subscribe(id, (event) => {
-          if (!event) {
+        let cleanedUp = false;
+        let unsubscribe = (): void => {
+          // Replaced after subscribe completes.
+        };
+
+        const cleanup = (): void => {
+          if (cleanedUp) {
             return;
           }
 
-          if (event.type === "stdout" || event.type === "stderr") {
-            process.stdout.write(`${event.sequence}: ${event.data}\n`);
-          }
-
-          if (event.type === "exit") {
-            process.stdout.write(`${event.sequence}: ${event.data}\n`);
-            cleanup();
-          }
-        });
-
-        const cleanup = (): void => {
+          cleanedUp = true;
           unsubscribe();
           process.off("SIGINT", onSignal);
           process.off("SIGTERM", onSignal);
@@ -54,8 +69,34 @@ export function registerLogsCommand(program: Command): void {
           cleanup();
         };
 
+        unsubscribe = await client.subscribe(id, (event) => {
+          if (!event) {
+            return;
+          }
+
+          if (event.type === "stdout" || event.type === "stderr") {
+            printLine(event.sequence, event.data);
+          }
+
+          if (event.type === "exit") {
+            printLine(event.sequence, event.data);
+            cleanup();
+          }
+        });
+
+        const replay = await client.getOutput(id, lastSequence);
+        for (const line of replay) {
+          printLine(line.sequence, line.line);
+        }
+
+        const latestSession = await client.getSession(id);
+
         process.on("SIGINT", onSignal);
         process.on("SIGTERM", onSignal);
+
+        if (latestSession.status !== "running") {
+          cleanup();
+        }
       });
     } finally {
       client.disconnect();

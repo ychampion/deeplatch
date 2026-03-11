@@ -5,8 +5,8 @@ export class FakePty implements PtyLike {
   public readonly writes: string[] = [];
   public readonly killSignals: Array<string | undefined> = [];
 
-  private readonly dataListeners = new Set<(data: string) => void>();
-  private readonly exitListeners = new Set<(event: { exitCode: number; signal: number }) => void>();
+  protected readonly dataListeners = new Set<(data: string) => void>();
+  protected readonly exitListeners = new Set<(event: { exitCode: number; signal: number }) => void>();
 
   public write(data: string): void {
     this.writes.push(data);

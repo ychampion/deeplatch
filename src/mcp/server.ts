@@ -3,10 +3,11 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
 import type { DeepLatchClient } from "../api/client.js";
 import { DeepLatchError } from "../shared/errors.js";
-import type { SessionEvent } from "../shared/types.js";
+import type { ChainedSessionSpec, SessionEvent, SessionChainState } from "../shared/types.js";
+import { DEEPLATCH_VERSION } from "../shared/version.js";
 
 const MCP_SERVER_NAME = "deeplatch";
-const MCP_SERVER_VERSION = "1.0.0";
+const MCP_SERVER_VERSION = DEEPLATCH_VERSION;
 const SESSION_EVENT_NOTIFICATION_METHOD = "notifications/deeplatch/session_event";
 
 export interface McpToolDescriptor {
@@ -16,6 +17,10 @@ export interface McpToolDescriptor {
 }
 
 type NotificationEmitter = (method: string, params: unknown) => void | Promise<void>;
+
+function emitServerNotification(server: McpServer, method: string, params: unknown): Promise<void> {
+  return server.server.notification({ method, params } as Parameters<McpServer["server"]["notification"]>[0]);
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -29,6 +34,15 @@ function requiredString(args: Record<string, unknown>, key: string): string {
   const value = args[key];
   if (typeof value !== "string" || value.length === 0) {
     throw new DeepLatchError("ERR_INVALID_PARAMS", `missing required string: ${key}`);
+  }
+
+  return value;
+}
+
+function requiredNumber(args: Record<string, unknown>, key: string): number {
+  const value = args[key];
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    throw new DeepLatchError("ERR_INVALID_PARAMS", `missing required number: ${key}`);
   }
 
   return value;
@@ -82,6 +96,88 @@ function optionalStringRecord(args: Record<string, unknown>, key: string): Recor
   }
 
   return value as Record<string, string>;
+}
+
+function optionalStringArray(args: Record<string, unknown>, key: string): string[] | undefined {
+  const value = args[key];
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new DeepLatchError("ERR_INVALID_PARAMS", `invalid string array: ${key}`);
+  }
+
+  return value as string[];
+}
+
+function optionalContract(args: Record<string, unknown>, key: string) {
+  const value = optionalRecord(args, key);
+  if (!value) {
+    return undefined;
+  }
+
+  return {
+    exit_code: optionalNumber(value, "exit_code"),
+    file_exists: optionalStringArray(value, "file_exists"),
+    pattern_matched: optionalString(value, "pattern_matched"),
+    http_healthy: optionalString(value, "http_healthy"),
+    command: optionalString(value, "command"),
+  };
+}
+
+function optionalChain(args: Record<string, unknown>, key: string): SessionChainState | undefined {
+  const value = args[key];
+  if (value === undefined) {
+    return undefined;
+  }
+
+  const chain = asRecord(value);
+  const onSuccessRaw = chain.onSuccess;
+  if (onSuccessRaw === undefined) {
+    throw new DeepLatchError("ERR_INVALID_PARAMS", `${key}.onSuccess is required`);
+  }
+
+  const onSuccess = asRecord(onSuccessRaw);
+  const command = onSuccess.command;
+  if (typeof command !== "string" || command.length === 0) {
+    throw new DeepLatchError("ERR_INVALID_PARAMS", `${key}.onSuccess.command is required`);
+  }
+
+  const next: ChainedSessionSpec = {
+    command,
+    id: optionalString(onSuccess, "id"),
+    cwd: optionalString(onSuccess, "cwd"),
+    shell: optionalString(onSuccess, "shell"),
+    env: optionalStringRecord(onSuccess, "env"),
+    tags: optionalStringRecord(onSuccess, "tags"),
+    metadata: optionalRecord(onSuccess, "metadata"),
+    noOutputTimeoutMs: optionalNumber(onSuccess, "noOutputTimeoutMs"),
+    correlationId: optionalString(onSuccess, "correlationId"),
+    contract: optionalContract(onSuccess, "contract"),
+    stallThresholdMs: optionalNumber(onSuccess, "stallThresholdMs"),
+  };
+
+  return {
+    onSuccess: next,
+  };
+}
+
+function optionalChainFromFlatArgs(args: Record<string, unknown>): SessionChainState | undefined {
+  const command = optionalString(args, "chain_on_success_command");
+  if (!command) {
+    return undefined;
+  }
+
+  return {
+    onSuccess: {
+      command,
+      id: optionalString(args, "chain_on_success_id"),
+      correlationId: optionalString(args, "chain_on_success_correlation_id"),
+      contract: optionalContract(args, "chain_on_success_contract"),
+      stallThresholdMs: optionalNumber(args, "chain_on_success_stall_threshold_ms"),
+    },
+  };
 }
 
 function toTextResult(data: unknown): CallToolResult {
@@ -158,12 +254,70 @@ const TOOL_CATALOG: McpToolDescriptor[] = [
         id: { type: "string" },
         command: { type: "string" },
         env: { type: "object" },
+        conventions: { type: "string" },
         no_output_timeout_ms: { type: "number" },
+        stall_threshold_ms: { type: "number" },
         tags: { type: "object" },
         metadata: { type: "object" },
         cwd: { type: "string" },
         shell: { type: "string" },
         correlation_id: { type: "string" },
+        contract: {
+          type: "object",
+          properties: {
+            exit_code: { type: "number" },
+            file_exists: { type: "array", items: { type: "string" } },
+            pattern_matched: { type: "string" },
+            http_healthy: { type: "string" },
+            command: { type: "string" },
+          },
+        },
+        chain: {
+          type: "object",
+          properties: {
+            onSuccess: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                command: { type: "string" },
+                cwd: { type: "string" },
+                shell: { type: "string" },
+                env: { type: "object" },
+                tags: { type: "object" },
+                metadata: { type: "object" },
+                noOutputTimeoutMs: { type: "number" },
+                correlationId: { type: "string" },
+                contract: {
+                  type: "object",
+                  properties: {
+                    exit_code: { type: "number" },
+                    file_exists: { type: "array", items: { type: "string" } },
+                    pattern_matched: { type: "string" },
+                    http_healthy: { type: "string" },
+                    command: { type: "string" },
+                  },
+                },
+                stallThresholdMs: { type: "number" },
+              },
+              required: ["command"],
+            },
+          },
+          required: ["onSuccess"],
+        },
+        chain_on_success_command: { type: "string" },
+        chain_on_success_id: { type: "string" },
+        chain_on_success_correlation_id: { type: "string" },
+        chain_on_success_contract: {
+          type: "object",
+          properties: {
+            exit_code: { type: "number" },
+            file_exists: { type: "array", items: { type: "string" } },
+            pattern_matched: { type: "string" },
+            http_healthy: { type: "string" },
+            command: { type: "string" },
+          },
+        },
+        chain_on_success_stall_threshold_ms: { type: "number" },
       },
       required: ["id", "command"],
     },
@@ -223,6 +377,64 @@ const TOOL_CATALOG: McpToolDescriptor[] = [
         session_id: { type: "string" },
         since_sequence: { type: "number" },
         count: { type: "number" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "get_context",
+    description: "Return compact, process-aware context for a session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        since_sequence: { type: "number" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "get_conventions",
+    description: "Return merged conventions discovered for a session and acknowledge any pending convention update blocker.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "get_memory_proposals",
+    description: "Return memory proposals learned from a completed session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "get_session_summary",
+    description: "Summarize a session into compact debugging context.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        tail_lines: { type: "number" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "summarize_session",
+    description: "Alias for get_session_summary.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        tail_lines: { type: "number" },
       },
       required: ["session_id"],
     },
@@ -288,6 +500,60 @@ const TOOL_CATALOG: McpToolDescriptor[] = [
     },
   },
   {
+    name: "acquire_session",
+    description: "Acquire a driver lease for a session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        ttl_ms: { type: "number" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "observe_session",
+    description: "Acquire an observer lease for a session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+        ttl_ms: { type: "number" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "release_session",
+    description: "Release a session lease held by this MCP client.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: { type: "string" },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
+    name: "get_resources",
+    description: "List tracked open and closed resources owned by sessions.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "find_resource",
+    description: "Find the tracked session that owns a port.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        port: { type: "number" },
+      },
+      required: ["port"],
+    },
+  },
+  {
     name: "get_snapshot",
     description: "Get all sessions and host runtime state.",
     inputSchema: {
@@ -321,18 +587,29 @@ export class DeepLatchMcpServer {
     const args = asRecord(rawArgs ?? {});
 
     switch (name) {
-      case "start_session":
-        return await this.client.startSession({
+      case "start_session": {
+        const session = await this.client.startSession({
           id: requiredString(args, "id"),
           command: requiredString(args, "command"),
           env: optionalStringRecord(args, "env"),
+          conventions: optionalString(args, "conventions"),
           noOutputTimeoutMs: optionalNumber(args, "no_output_timeout_ms"),
+          stallThresholdMs: optionalNumber(args, "stall_threshold_ms"),
           tags: optionalStringRecord(args, "tags"),
           metadata: optionalRecord(args, "metadata"),
           cwd: optionalString(args, "cwd"),
           shell: optionalString(args, "shell"),
           correlationId: optionalString(args, "correlation_id"),
+          contract: optionalContract(args, "contract"),
+          chain: optionalChain(args, "chain") ?? optionalChainFromFlatArgs(args),
         });
+        const conventions = await this.client.getConventions(session.id);
+        return {
+          session,
+          conventions: conventions.conventions,
+          conventionSources: conventions.sources,
+        };
+      }
       case "get_session":
         return await this.client.getSession(requiredString(args, "id"));
       case "list_sessions":
@@ -353,6 +630,18 @@ export class DeepLatchMcpServer {
           optionalNumber(args, "since_sequence"),
           optionalNumber(args, "count"),
         );
+      case "get_context":
+        return await this.client.getSessionContext(
+          requiredString(args, "session_id"),
+          optionalNumber(args, "since_sequence"),
+        );
+      case "get_conventions":
+        return await this.client.getConventions(requiredString(args, "session_id"));
+      case "get_memory_proposals":
+        return await this.client.getMemoryProposals(requiredString(args, "session_id"));
+      case "get_session_summary":
+      case "summarize_session":
+        return await this.client.getSessionSummary(requiredString(args, "session_id"), optionalNumber(args, "tail_lines"));
       case "wait_for":
         return await this.client.waitForSession(
           requiredString(args, "session_id"),
@@ -368,6 +657,16 @@ export class DeepLatchMcpServer {
         return await this.client.stopSession(requiredString(args, "session_id"), optionalString(args, "signal"));
       case "send_input":
         return await this.client.sendInput(requiredString(args, "session_id"), requiredString(args, "input"));
+      case "acquire_session":
+        return await this.client.acquireSession(requiredString(args, "session_id"), "driver", optionalNumber(args, "ttl_ms"));
+      case "observe_session":
+        return await this.client.observeSession(requiredString(args, "session_id"), optionalNumber(args, "ttl_ms"));
+      case "release_session":
+        return await this.client.releaseSession(requiredString(args, "session_id"));
+      case "get_resources":
+        return await this.client.getResources();
+      case "find_resource":
+        return await this.client.findResource(requiredNumber(args, "port"));
       case "get_snapshot":
         return await this.client.getSnapshot();
       case "list_capabilities":
@@ -463,7 +762,7 @@ export function createMcpServer(client: DeepLatchClient): McpServerBundle {
   });
 
   const runtime = new DeepLatchMcpServer(client, async (method, params) => {
-    await server.server.notification({ method, params } as never);
+    await emitServerNotification(server, method, params);
   });
 
   server.registerTool(
@@ -474,12 +773,53 @@ export function createMcpServer(client: DeepLatchClient): McpServerBundle {
         id: z.string().min(1),
         command: z.string().min(1),
         env: z.record(z.string(), z.string()).optional(),
+        conventions: z.string().optional(),
         no_output_timeout_ms: z.number().int().nonnegative().optional(),
+        stall_threshold_ms: z.number().int().nonnegative().optional(),
         tags: z.record(z.string(), z.string()).optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
         cwd: z.string().optional(),
         shell: z.string().optional(),
         correlation_id: z.string().optional(),
+        contract: z.object({
+          exit_code: z.number().int().optional(),
+          file_exists: z.array(z.string()).optional(),
+          pattern_matched: z.string().optional(),
+          http_healthy: z.string().optional(),
+          command: z.string().optional(),
+        }).optional(),
+        chain: z.object({
+          onSuccess: z.object({
+            id: z.string().min(1).optional(),
+            command: z.string().min(1),
+            cwd: z.string().optional(),
+            shell: z.string().optional(),
+            env: z.record(z.string(), z.string()).optional(),
+            tags: z.record(z.string(), z.string()).optional(),
+            metadata: z.record(z.string(), z.unknown()).optional(),
+            noOutputTimeoutMs: z.number().int().nonnegative().optional(),
+            correlationId: z.string().optional(),
+            contract: z.object({
+              exit_code: z.number().int().optional(),
+              file_exists: z.array(z.string()).optional(),
+              pattern_matched: z.string().optional(),
+              http_healthy: z.string().optional(),
+              command: z.string().optional(),
+            }).optional(),
+            stallThresholdMs: z.number().int().nonnegative().optional(),
+          }),
+        }).optional(),
+        chain_on_success_command: z.string().min(1).optional(),
+        chain_on_success_id: z.string().min(1).optional(),
+        chain_on_success_correlation_id: z.string().optional(),
+        chain_on_success_contract: z.object({
+          exit_code: z.number().int().optional(),
+          file_exists: z.array(z.string()).optional(),
+          pattern_matched: z.string().optional(),
+          http_healthy: z.string().optional(),
+          command: z.string().optional(),
+        }).optional(),
+        chain_on_success_stall_threshold_ms: z.number().int().nonnegative().optional(),
       },
     },
     toolHandler(runtime, "start_session"),
@@ -546,6 +886,64 @@ export function createMcpServer(client: DeepLatchClient): McpServerBundle {
   );
 
   server.registerTool(
+    "get_context",
+    {
+      description: "Return compact, process-aware context for a session.",
+      inputSchema: {
+        session_id: z.string().min(1),
+        since_sequence: z.number().int().nonnegative().optional(),
+      },
+    },
+    toolHandler(runtime, "get_context"),
+  );
+
+  server.registerTool(
+    "get_conventions",
+    {
+      description: "Return merged conventions discovered for a session and acknowledge pending convention updates.",
+      inputSchema: {
+        session_id: z.string().min(1),
+      },
+    },
+    toolHandler(runtime, "get_conventions"),
+  );
+
+  server.registerTool(
+    "get_memory_proposals",
+    {
+      description: "Return memory proposals learned from a completed session.",
+      inputSchema: {
+        session_id: z.string().min(1),
+      },
+    },
+    toolHandler(runtime, "get_memory_proposals"),
+  );
+
+  server.registerTool(
+    "get_session_summary",
+    {
+      description: "Summarize a session into compact debugging context.",
+      inputSchema: {
+        session_id: z.string().min(1),
+        tail_lines: z.number().int().positive().optional(),
+      },
+    },
+    toolHandler(runtime, "get_session_summary"),
+  );
+
+  server.registerTool(
+    "summarize_session",
+    {
+      description: "Summarize session output into compact debugging context.",
+      inputSchema: {
+        session_id: z.string().min(1),
+        tail_lines: z.number().int().positive().optional(),
+      },
+    },
+    toolHandler(runtime, "summarize_session"),
+  );
+
+  server.registerTool(
     "wait_for",
     {
       description: "Wait until a regex pattern appears in session output or timeout.",
@@ -603,6 +1001,60 @@ export function createMcpServer(client: DeepLatchClient): McpServerBundle {
       },
     },
     toolHandler(runtime, "send_input"),
+  );
+
+  server.registerTool(
+    "acquire_session",
+    {
+      description: "Acquire a driver lease for a session.",
+      inputSchema: {
+        session_id: z.string().min(1),
+        ttl_ms: z.number().int().positive().optional(),
+      },
+    },
+    toolHandler(runtime, "acquire_session"),
+  );
+
+  server.registerTool(
+    "observe_session",
+    {
+      description: "Acquire an observer lease for a session.",
+      inputSchema: {
+        session_id: z.string().min(1),
+        ttl_ms: z.number().int().positive().optional(),
+      },
+    },
+    toolHandler(runtime, "observe_session"),
+  );
+
+  server.registerTool(
+    "release_session",
+    {
+      description: "Release a session lease held by this MCP client.",
+      inputSchema: {
+        session_id: z.string().min(1),
+      },
+    },
+    toolHandler(runtime, "release_session"),
+  );
+
+  server.registerTool(
+    "get_resources",
+    {
+      description: "List tracked open and closed resources owned by sessions.",
+    },
+    toolHandler(runtime, "get_resources"),
+  );
+
+  server.registerTool(
+    "find_resource",
+    {
+      description: "Find the tracked session that owns a port.",
+      inputSchema: {
+        port: z.number().int().positive(),
+      },
+    },
+    toolHandler(runtime, "find_resource"),
   );
 
   server.registerTool(

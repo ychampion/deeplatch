@@ -1,11 +1,25 @@
 import { IPC_NOTIFICATION_METHODS } from "../shared/constants.js";
 import type {
   Capabilities,
+  FindResourceParams,
+  GetConventionsParams,
+  GetMemoryProposalsParams,
+  GetSessionContextParams,
+  GetSessionSummaryParams,
   GetOutputParams,
+  LeaseSessionParams,
   OutputLine,
+  PruneSessionsParams,
+  PruneSessionsResult,
+  ReleaseSessionParams,
   Session,
-  SessionListParams,
+  SessionContext,
+  SessionConventions,
   SessionEvent,
+  SessionListParams,
+  SessionMemoryProposals,
+  SessionResource,
+  SessionSummary,
   SessionUpdatePatch,
   Snapshot,
   StartSessionParams,
@@ -64,6 +78,7 @@ export interface SessionDeleteParams {
 export interface SessionStopParams {
   id: string;
   signal?: string;
+  clientId?: string;
 }
 
 export interface SessionSubscribeParams {
@@ -77,6 +92,7 @@ export interface SessionUnsubscribeParams {
 export interface SessionSendInputParams {
   id: string;
   input: string;
+  clientId?: string;
 }
 
 export interface SessionWaitForParams extends WaitForParams {}
@@ -108,6 +124,22 @@ export interface ProtocolMethods {
     params: GetOutputParams;
     result: OutputLine[];
   };
+  "session.getContext": {
+    params: GetSessionContextParams;
+    result: SessionContext;
+  };
+  "session.getConventions": {
+    params: GetConventionsParams;
+    result: SessionConventions;
+  };
+  "session.getMemoryProposals": {
+    params: GetMemoryProposalsParams;
+    result: SessionMemoryProposals;
+  };
+  "session.summary": {
+    params: GetSessionSummaryParams;
+    result: SessionSummary;
+  };
   "session.subscribe": {
     params: SessionSubscribeParams;
     result: { subscribed: boolean };
@@ -128,9 +160,25 @@ export interface ProtocolMethods {
     params: SessionWaitForParams;
     result: SessionWaitForRpcResult;
   };
+  "session.acquire": {
+    params: LeaseSessionParams;
+    result: { granted: boolean; lease?: Session["lease"] };
+  };
+  "session.observe": {
+    params: LeaseSessionParams;
+    result: { granted: boolean; lease?: Session["lease"] };
+  };
+  "session.release": {
+    params: ReleaseSessionParams;
+    result: { released: boolean };
+  };
   "system.snapshot": {
     params: Record<string, never>;
     result: Snapshot;
+  };
+  "system.prune": {
+    params: PruneSessionsParams;
+    result: PruneSessionsResult;
   };
   "system.capabilities": {
     params: Record<string, never>;
@@ -139,6 +187,14 @@ export interface ProtocolMethods {
   "system.ping": {
     params: Record<string, never>;
     result: { ok: true };
+  };
+  "system.getResources": {
+    params: Record<string, never>;
+    result: SessionResource[];
+  };
+  "system.findResource": {
+    params: FindResourceParams;
+    result: SessionResource | null;
   };
 }
 

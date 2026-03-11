@@ -140,7 +140,8 @@ describe("SessionManager", () => {
           () => null,
           (error) => error,
         );
-        await vi.advanceTimersByTimeAsync(5_001);
+        vi.advanceTimersByTime(5_001);
+        await Promise.resolve();
 
         const error = await deletePromise;
         expect(error).toBeInstanceOf(Error);

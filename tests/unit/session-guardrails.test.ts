@@ -148,7 +148,8 @@ describe("SessionRuntime guardrails", () => {
       () => null,
       (error) => error,
     );
-    await vi.advanceTimersByTimeAsync(51);
+    vi.advanceTimersByTime(51);
+    await Promise.resolve();
 
     const error = await stopPromise;
     expect(error).toBeInstanceOf(Error);

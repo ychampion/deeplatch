@@ -152,6 +152,119 @@ export async function runCli(
   return { code, stdout, stderr };
 }
 
+export interface PtyScenarioStep {
+  waitFor?: string[];
+  send?: string;
+  timeoutMs?: number;
+}
+
+export interface PtyScenarioOptions {
+  args: string[];
+  envOverrides: Record<string, string>;
+  steps: PtyScenarioStep[];
+  cwd?: string;
+  cols?: number;
+  rows?: number;
+  expectExit?: boolean;
+  exitTimeoutMs?: number;
+}
+
+export async function runNodePtyScenario(options: PtyScenarioOptions): Promise<{ exitCode: number | null; transcript: string }> {
+  const driverSource = [
+    "const pty = require('node-pty');",
+    "function stripAnsi(value) { return value.replace(/\\x1B(?:[@-Z\\\\-_]|\\[[0-?]*[ -/]*[@-~])/g, ''); }",
+    "function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }",
+    "async function waitForText(getTranscript, expected, timeoutMs, intervalMs = 50) {",
+    "  const start = Date.now();",
+    "  while (Date.now() - start < timeoutMs) {",
+    "    const text = getTranscript();",
+    "    if (expected.every((needle) => text.includes(needle))) return;",
+    "    await sleep(intervalMs);",
+    "  }",
+    "  throw new Error(`Condition not met within ${timeoutMs}ms: ${expected.join(' | ')}`);",
+    "}",
+    "(async () => {",
+    "  const args = JSON.parse(process.env.DEEPLATCH_PTY_ARGS || '[]');",
+    "  const envOverrides = JSON.parse(process.env.DEEPLATCH_PTY_ENV || '{}');",
+    "  const steps = JSON.parse(process.env.DEEPLATCH_PTY_STEPS || '[]');",
+    "  const cwd = process.env.DEEPLATCH_PTY_CWD || process.cwd();",
+    "  const cols = Number(process.env.DEEPLATCH_PTY_COLS || '120');",
+    "  const rows = Number(process.env.DEEPLATCH_PTY_ROWS || '32');",
+    "  const expectExit = process.env.DEEPLATCH_PTY_EXPECT_EXIT === '1';",
+    "  const exitTimeoutMs = Number(process.env.DEEPLATCH_PTY_EXIT_TIMEOUT_MS || '5000');",
+    "  const terminal = pty.spawn(process.execPath, args, {",
+    "    cwd,",
+    "    env: { ...process.env, ...envOverrides },",
+    "    cols,",
+    "    rows,",
+    "    name: 'xterm-color',",
+    "  });",
+    "  let transcript = '';",
+    "  let exitEvent = null;",
+    "  terminal.onData((chunk) => { transcript += chunk; });",
+    "  terminal.onExit((event) => { exitEvent = event; });",
+    "  for (const step of steps) {",
+    "    if (Array.isArray(step.waitFor) && step.waitFor.length > 0) {",
+    "      await waitForText(() => stripAnsi(transcript), step.waitFor, Number(step.timeoutMs || 10000));",
+    "    }",
+    "    if (typeof step.send === 'string') {",
+    "      terminal.write(step.send);",
+    "    }",
+    "  }",
+    "  if (expectExit) {",
+    "    await waitForText(() => (exitEvent ? '__EXIT__' : ''), ['__EXIT__'], exitTimeoutMs);",
+    "  } else {",
+    "    terminal.kill();",
+    "    await waitForText(() => (exitEvent ? '__EXIT__' : ''), ['__EXIT__'], 2000);",
+    "  }",
+    "  process.stdout.write(JSON.stringify({ transcript: stripAnsi(transcript), exitCode: exitEvent?.exitCode ?? null }));",
+    "  process.exit(0);",
+    "})().catch((error) => {",
+    "  process.stderr.write(error instanceof Error ? error.stack || error.message : String(error));",
+    "  process.exit(1);",
+    "});",
+  ].join("\n");
+
+  const child = spawn(getNodeExecutable(), ["-e", driverSource], {
+    cwd: ROOT_DIR,
+    env: {
+      ...process.env,
+      DEEPLATCH_PTY_ARGS: JSON.stringify(options.args),
+      DEEPLATCH_PTY_ENV: JSON.stringify(options.envOverrides),
+      DEEPLATCH_PTY_STEPS: JSON.stringify(options.steps),
+      DEEPLATCH_PTY_CWD: options.cwd ?? ROOT_DIR,
+      DEEPLATCH_PTY_COLS: String(options.cols ?? 120),
+      DEEPLATCH_PTY_ROWS: String(options.rows ?? 32),
+      DEEPLATCH_PTY_EXPECT_EXIT: options.expectExit ? "1" : "0",
+      DEEPLATCH_PTY_EXIT_TIMEOUT_MS: String(options.exitTimeoutMs ?? 5_000),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  let stdout = "";
+  let stderr = "";
+
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk.toString("utf8");
+  });
+
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk.toString("utf8");
+  });
+
+  const code = await new Promise<number>((resolve) => {
+    child.on("close", (exitCode) => {
+      resolve(exitCode ?? 1);
+    });
+  });
+
+  if (code !== 0) {
+    throw new Error(stderr || `Node PTY scenario failed with exit code ${code}`);
+  }
+
+  return JSON.parse(stdout) as { exitCode: number | null; transcript: string };
+}
+
 export function unixOrWindowsCommand(unixCommand: string, windowsCommand: string): string {
   return process.platform === "win32" ? windowsCommand : unixCommand;
 }

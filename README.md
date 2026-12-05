@@ -1,5 +1,7 @@
 # DeepLatch
 
+> **No longer maintained.** This repository is archived and kept as a showcase. It is read-only: issues and pull requests are closed, but you are welcome to fork it under the MIT licence.
+
 DeepLatch is a daemon-first process persistence layer for AI agents.  
 Agents can start long-running commands, detach, and later recover exact session state/output.
 

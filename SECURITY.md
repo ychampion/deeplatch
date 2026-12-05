@@ -1,11 +1,5 @@
 # Security Policy
 
-If you discover a security issue, please report it privately before public disclosure.
+This repository is archived and no longer maintained. There is no vulnerability-reporting channel, no supported version, and no fixes will be released.
 
-Until a dedicated security contact is configured, open a private GitHub security advisory in this repository.
-
-Please include:
-
-- affected version/commit
-- reproduction steps
-- impact and suggested remediation (if known)
+If you fork it, you take on its security: set up a private reporting channel for your fork before you publish it.
